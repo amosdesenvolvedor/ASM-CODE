@@ -1,0 +1,790 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        http-equiv="Content-Security-Policy"
+        content="
+            default-src 'self';
+            script-src 'self';
+            style-src 'self' 'unsafe-inline';
+            img-src 'self' data:;
+        "
+    >
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>IA Local DEV</title>
+
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        [hidden] {
+            display: none !important;
+        }
+
+        html,
+        body {
+            width: 100%;
+            min-height: 100%;
+            margin: 0;
+        }
+
+        body {
+            background: #111318;
+            color: #e6e8ec;
+            font-family: system-ui, sans-serif;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 64px 40px;
+        }
+
+        body.workspace-active {
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        body.workspace-active .container {
+            max-width: none;
+            height: 100vh;
+            padding: 0;
+        }
+
+        body.workspace-active .workspace {
+            height: 100vh;
+            min-height: 0;
+            border: 0;
+        }
+
+        body.workspace-active .workspace-body {
+            height: calc(100vh - 52px);
+            min-height: 0;
+        }
+
+        .header {
+            margin-bottom: 48px;
+        }
+
+        h1 {
+            margin: 0 0 8px;
+            font-size: 32px;
+            font-weight: 600;
+        }
+
+        .subtitle {
+            margin: 0;
+            color: #969ba6;
+            font-size: 15px;
+        }
+
+        .projects-section {
+            margin-bottom: 40px;
+        }
+
+        .projects-section h2 {
+            margin: 0 0 18px;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        #recent-projects {
+            margin-bottom: 18px;
+        }
+
+        .recent-project-item {
+            width: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-start;
+            gap: 6px;
+            margin-bottom: 10px;
+            padding: 14px 16px;
+            border: 1px solid #292d35;
+            border-radius: 8px;
+            background: #181b21;
+            color: #e6e8ec;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .recent-project-item strong {
+            font-size: 14px;
+        }
+
+        .recent-project-item span {
+            color: #969ba6;
+            font-size: 13px;
+        }
+
+        .recent-project-item:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .empty-state {
+            padding: 32px;
+            border: 1px solid #292d35;
+            border-radius: 10px;
+            background: #181b21;
+        }
+
+        .empty-state p {
+            margin: 0 0 18px;
+            color: #969ba6;
+            font-size: 14px;
+        }
+
+        .import-button {
+            padding: 10px 16px;
+            border: 1px solid #3a3f49;
+            border-radius: 8px;
+            background: #242830;
+            color: #e6e8ec;
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .import-button:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .workspace {
+            width: 100%;
+            min-height: 620px;
+            border: 1px solid #292d35;
+            background: #111318;
+        }
+
+        .workspace-header {
+            height: 52px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 24px;
+            padding: 0 18px;
+            border-bottom: 1px solid #292d35;
+            background: #181b21;
+        }
+
+        .workspace-header strong {
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .workspace-header span {
+            min-width: 0;
+            overflow: hidden;
+            color: #969ba6;
+            font-size: 13px;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .workspace-body {
+            display: flex;
+            min-height: 568px;
+        }
+
+        .workspace-sidebar {
+            width: 260px;
+            flex-shrink: 0;
+            padding: 18px 12px;
+            overflow-y: auto;
+            border-right: 1px solid #292d35;
+            background: #15181d;
+        }
+
+        .sidebar-item {
+            padding: 9px 10px;
+            border-radius: 6px;
+            color: #969ba6;
+            font-size: 13px;
+        }
+
+        .sidebar-item:first-child {
+            background: #20242b;
+            color: #e6e8ec;
+        }
+
+        .files-section {
+            margin-top: 8px;
+            padding-top: 10px;
+            border-top: 1px solid #292d35;
+        }
+
+        .files-title {
+            padding: 7px 10px;
+            color: #e6e8ec;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        .files-search {
+            padding: 4px 6px 8px;
+        }
+
+        .files-search-input {
+            width: 100%;
+            height: 30px;
+            padding: 0 9px;
+            border: 1px solid #292d35;
+            border-radius: 6px;
+            outline: none;
+            background: #111318;
+            color: #e6e8ec;
+            font-family: inherit;
+            font-size: 12px;
+        }
+
+        .files-search-input::placeholder {
+            color: #737985;
+        }
+
+        .files-search-input:focus {
+            border-color: #4b515d;
+        }
+
+        .project-files {
+            margin-top: 4px;
+        }
+
+        .file-item {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            padding: 5px 10px;
+            border-radius: 5px;
+            color: #b5bac4;
+            font-size: 12px;
+        }
+
+        .file-item:hover {
+            background: #20242b;
+        }
+
+        .file-item-symbol {
+            width: 12px;
+            flex-shrink: 0;
+            color: #737985;
+            text-align: center;
+        }
+
+        .file-item-name {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .files-message {
+            padding: 6px 10px;
+            color: #737985;
+            font-size: 12px;
+        }
+
+        .text-search-results {
+            margin-top: 8px;
+        }
+
+        .text-search-result {
+            width: 100%;
+            margin-bottom: 6px;
+            padding: 8px 10px;
+            border: 0;
+            border-radius: 6px;
+            background: transparent;
+            color: #b5bac4;
+            text-align: left;
+            cursor: pointer;
+        }
+
+        .text-search-result:hover {
+            background: #20242b;
+        }
+
+        .text-search-result-path {
+            display: block;
+            overflow: hidden;
+            color: #e6e8ec;
+            font-size: 12px;
+            font-weight: 600;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .text-search-result-line {
+            display: block;
+            margin-top: 3px;
+            color: #737985;
+            font-size: 11px;
+        }
+
+        .text-search-result-content {
+            display: block;
+            margin-top: 4px;
+            overflow: hidden;
+            color: #969ba6;
+            font-family:
+                ui-monospace,
+                SFMono-Regular,
+                Menlo,
+                Monaco,
+                Consolas,
+                monospace;
+            font-size: 11px;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .workspace-main {
+            min-width: 0;
+            min-height: 0;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .project-overview {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 40px;
+            text-align: center;
+        }
+
+        .project-overview p {
+            margin: 0 0 12px;
+            color: #969ba6;
+            font-size: 13px;
+        }
+
+        .project-overview strong {
+            margin-bottom: 8px;
+            font-size: 22px;
+            font-weight: 600;
+        }
+
+        .project-overview span {
+            max-width: 100%;
+            overflow: hidden;
+            color: #969ba6;
+            font-size: 13px;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .file-preview {
+            width: 100%;
+            height: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+
+        .file-preview-header {
+            min-height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            padding: 10px 16px;
+            border-bottom: 1px solid #292d35;
+            background: #15181d;
+        }
+
+        .file-preview-name {
+            min-width: 0;
+            overflow: hidden;
+            color: #e6e8ec;
+            font-size: 13px;
+            font-weight: 600;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .file-preview-info {
+            flex-shrink: 0;
+            color: #737985;
+            font-size: 12px;
+        }
+
+        .file-preview-content {
+            width: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
+            margin: 0;
+            padding: 18px 20px 32px;
+            overflow: auto;
+            background: #111318;
+            color: #c5cad3;
+            font-family:
+                ui-monospace,
+                SFMono-Regular,
+                Menlo,
+                Monaco,
+                Consolas,
+                monospace;
+            font-size: 12px;
+            line-height: 1.6;
+            text-align: left;
+            white-space: pre;
+        }
+
+        .chat-view {
+            width: 100%;
+            height: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            background: #111318;
+        }
+
+        .chat-header {
+            min-height: 48px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 20px;
+            padding: 10px 16px;
+            border-bottom: 1px solid #292d35;
+            background: #15181d;
+        }
+
+        .chat-header strong {
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .chat-header span {
+            color: #737985;
+            font-size: 12px;
+        }
+
+        .chat-messages {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 24px;
+        }
+
+        .chat-empty-state {
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            padding: 40px;
+            text-align: center;
+        }
+
+        .chat-empty-state strong {
+            margin-bottom: 8px;
+            font-size: 18px;
+            font-weight: 600;
+        }
+
+        .chat-empty-state p {
+            max-width: 520px;
+            margin: 0;
+            color: #969ba6;
+            font-size: 13px;
+            line-height: 1.6;
+        }
+
+        .chat-composer {
+            flex-shrink: 0;
+            padding: 14px 16px 16px;
+            border-top: 1px solid #292d35;
+            background: #15181d;
+        }
+
+        .chat-composer-box {
+            display: flex;
+            align-items: flex-end;
+            gap: 10px;
+            padding: 10px;
+            border: 1px solid #292d35;
+            border-radius: 8px;
+            background: #111318;
+        }
+
+        .chat-input {
+            min-height: 42px;
+            max-height: 160px;
+            flex: 1;
+            resize: vertical;
+            padding: 10px;
+            border: 0;
+            outline: none;
+            background: transparent;
+            color: #e6e8ec;
+            font-family: inherit;
+            font-size: 13px;
+            line-height: 1.5;
+        }
+
+        .chat-input::placeholder {
+            color: #737985;
+        }
+
+        .chat-send-button {
+            min-width: 76px;
+            height: 38px;
+            flex-shrink: 0;
+            padding: 0 14px;
+            border: 1px solid #3a3f49;
+            border-radius: 7px;
+            background: #242830;
+            color: #e6e8ec;
+            font-family: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+        }
+
+        .chat-send-button:hover {
+            background: #2b3039;
+        }
+
+        .chat-send-button:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+  .status {
+    position: fixed;
+    left: 276px;
+    bottom: 16px;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    border: 1px solid #292d35;
+    border-radius: 7px;
+    background: #181b21;
+    color: #969ba6;
+    font-size: 12px;
+    z-index: 20;
+}
+
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 50%;
+            background: #58c77b;
+        }
+    </style>
+</head>
+
+<body>
+    <main class="container">
+        <header class="header">
+            <h1>IA Local DEV</h1>
+
+            <p class="subtitle">
+                Agente de desenvolvimento local
+            </p>
+        </header>
+
+        <section class="projects-section">
+            <h2>Seus projetos</h2>
+
+            <div id="recent-projects"></div>
+
+            <div class="empty-state">
+                <div id="project-empty-state">
+                    <p>
+                        Nenhum projeto importado ainda.
+                    </p>
+                </div>
+
+                <div id="selected-project" hidden>
+                    <strong id="selected-project-name"></strong>
+                    <p id="selected-project-path"></p>
+                </div>
+
+                <button
+                    id="import-project-button"
+                    class="import-button"
+                    type="button"
+                >
+                    Importar Projeto
+                </button>
+            </div>
+        </section>
+
+        <section id="workspace" class="workspace" hidden>
+            <header class="workspace-header">
+                <strong>IA Local DEV</strong>
+
+                <span id="workspace-project-name"></span>
+            </header>
+
+            <div class="workspace-body">
+                <aside class="workspace-sidebar">
+                    <div class="sidebar-item">Projeto</div>
+                    <div class="sidebar-item">Chat</div>
+                    <div class="sidebar-item">Arquivos</div>
+
+                    <section class="files-section">
+                        <div class="files-title">
+                            Arquivos do projeto
+                        </div>
+
+                        <div class="files-search">
+                            <input
+                                id="files-search-input"
+                                class="files-search-input"
+                                type="search"
+                                placeholder="Buscar arquivo..."
+                                autocomplete="off"
+                                spellcheck="false"
+                            >
+                        </div>
+
+                        <div class="files-search">
+                            <input
+                                id="text-search-input"
+                                class="files-search-input"
+                                type="search"
+                                placeholder="Buscar no conteúdo..."
+                                autocomplete="off"
+                                spellcheck="false"
+                            >
+                        </div>
+
+                        <div id="project-files" class="project-files">
+                            <div class="files-message">
+                                Carregando...
+                            </div>
+                        </div>
+                    </section>
+                </aside>
+
+                <main class="workspace-main">
+                    <div
+                        id="project-overview"
+                        class="project-overview"
+                    >
+                        <p>Projeto ativo</p>
+
+                        <strong
+                            id="workspace-active-project-name"
+                        ></strong>
+
+                        <span
+                            id="workspace-active-project-path"
+                        ></span>
+                    </div>
+
+                    <section
+                        id="chat-view"
+                        class="chat-view"
+                        hidden
+                    >
+                        <header class="chat-header">
+                            <strong>Chat</strong>
+
+                            <span>
+                                Contexto do projeto ativo
+                            </span>
+                        </header>
+
+                        <div
+                            id="chat-messages"
+                            class="chat-messages"
+                        >
+                            <div
+                                id="chat-empty-state"
+                                class="chat-empty-state"
+                            >
+                                <strong>
+                                    IA Local DEV
+                                </strong>
+
+                                <p>
+                                    O chat utilizará somente o contexto
+                                    associado ao projeto ativo. Nesta etapa,
+                                    nenhuma mensagem é enviada para um modelo
+                                    de linguagem.
+                                </p>
+                            </div>
+                        </div>
+
+                        <div class="chat-composer">
+                            <div class="chat-composer-box">
+                                <textarea
+                                    id="chat-input"
+                                    class="chat-input"
+                                    placeholder="Digite uma mensagem..."
+                                    autocomplete="off"
+                                    spellcheck="false"
+                                ></textarea>
+
+                                <button
+                                    id="chat-send-button"
+                                    class="chat-send-button"
+                                    type="button"
+                                >
+                                    Enviar
+                                </button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <section
+                        id="file-preview"
+                        class="file-preview"
+                        hidden
+                    >
+                        <header class="file-preview-header">
+                            <span
+                                id="file-preview-name"
+                                class="file-preview-name"
+                            ></span>
+
+                            <span
+                                id="file-preview-info"
+                                class="file-preview-info"
+                            ></span>
+                        </header>
+
+                        <pre
+                            id="file-preview-content"
+                            class="file-preview-content"
+                        ></pre>
+                    </section>
+                </main>
+            </div>
+        </section>
+
+        <div class="status">
+            <span class="dot"></span>
+
+            <span id="status-text">
+                Testando comunicação IPC...
+            </span>
+        </div>
+    </main>
+
+    <script src="./renderer.js"></script>
+</body>
+</html>

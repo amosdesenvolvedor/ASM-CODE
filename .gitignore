@@ -1,0 +1,11 @@
+node_modules/
+.env
+
+# Estado local e dados das sessões/projetos do usuário.
+memory/*.json
+memory/*.json.bak
+config/projects.json
+
+# Saídas locais.
+*.log
+npm-debug.log*
