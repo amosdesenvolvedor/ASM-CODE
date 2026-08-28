@@ -20,6 +20,16 @@ const MAX_FILE_SUMMARY_CHARS = 1000;
 const MAX_RECENT_TOOL_RESULTS = 20;
 const MAX_TOOL_RESULT_SUMMARY_CHARS = 2000;
 
+const MAX_IMPLEMENTATION_PLAN_CHARS = 32000;
+const IMPLEMENTATION_PLAN_STATUSES = new Set([
+    "pending_approval",
+    "approved",
+    "executing",
+    "completed",
+    "failed",
+    "cancelled"
+]);
+
 function isValidContext(context) {
     return (
         context &&
@@ -204,6 +214,7 @@ function createEmptyContext(realPath) {
         messages: [],
         recentFiles: [],
         recentToolResults: [],
+        implementationPlan: null,
         createdAt: now,
         updatedAt: now
     };
@@ -522,6 +533,85 @@ function addRecentToolResult(
     return context;
 }
 
+function getImplementationPlan(projectPath) {
+    const context = getProjectContext(
+        projectPath
+    );
+
+    if (
+        !context ||
+        !context.implementationPlan
+    ) {
+        return null;
+    }
+
+    return JSON.parse(
+        JSON.stringify(
+            context.implementationPlan
+        )
+    );
+}
+
+function saveImplementationPlan(
+    projectPath,
+    plan
+) {
+    const realPath = validateProjectPath(
+        projectPath
+    );
+
+    if (
+        !plan ||
+        typeof plan !== "object" ||
+        Array.isArray(plan)
+    ) {
+        throw new TypeError(
+            "O plano de implementação deve ser um objeto válido."
+        );
+    }
+
+    if (
+        plan.projectRoot !== realPath ||
+        !IMPLEMENTATION_PLAN_STATUSES.has(
+            plan.status
+        )
+    ) {
+        throw new Error(
+            "Plano de implementação incompatível com o projeto ou status inválido."
+        );
+    }
+
+    const serialized = JSON.stringify(plan);
+
+    if (
+        serialized.length >
+        MAX_IMPLEMENTATION_PLAN_CHARS
+    ) {
+        throw new Error(
+            `Plano de implementação excede o limite de ${MAX_IMPLEMENTATION_PLAN_CHARS} caracteres.`
+        );
+    }
+
+    const contexts = loadContexts();
+    let context = contexts.find((item) => {
+        return item.projectPath === realPath;
+    });
+
+    if (!context) {
+        context = createEmptyContext(realPath);
+        contexts.push(context);
+    }
+
+    context.implementationPlan =
+        JSON.parse(serialized);
+    context.updatedAt =
+        new Date().toISOString();
+
+    saveContexts(contexts);
+
+    return JSON.parse(serialized);
+}
+
 function buildProjectContextSnapshot(projectPath) {
     const realPath =
         validateProjectPath(projectPath);
@@ -609,6 +699,7 @@ module.exports = {
     MAX_FILE_SUMMARY_CHARS,
     MAX_RECENT_TOOL_RESULTS,
     MAX_TOOL_RESULT_SUMMARY_CHARS,
+    MAX_IMPLEMENTATION_PLAN_CHARS,
     loadContexts,
     saveContexts,
     getProjectContext,
@@ -616,5 +707,7 @@ module.exports = {
     addProjectMessage,
     addRecentProjectFile,
     addRecentToolResult,
+    getImplementationPlan,
+    saveImplementationPlan,
     buildProjectContextSnapshot
 };

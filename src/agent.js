@@ -17,6 +17,11 @@ const {
 } = require("./code-review-agent");
 
 const {
+    handleImplementationFollowUp,
+    planImplementation
+} = require("./implementation-agent");
+
+const {
     getProjectRoot
 } = require("../electron/project-root");
 
@@ -286,6 +291,48 @@ function hasStrongDebugIntent(
 
     return terms.some(
         (term) => normalized.includes(term)
+    );
+}
+
+
+function wantsImplementation(
+    normalized
+) {
+    if (
+        normalized.startsWith("como ") ||
+        normalized.includes("como eu poderia") ||
+        normalized.includes("explique como")
+    ) {
+        return false;
+    }
+
+    const implementationVerbs = [
+        "adicione",
+        "adicionar",
+        "altere",
+        "alterar",
+        "atualize",
+        "atualizar",
+        "corrija",
+        "corrigir",
+        "crie",
+        "criar",
+        "implemente",
+        "implementar",
+        "migre",
+        "migrar",
+        "modifique",
+        "modificar",
+        "refatore",
+        "refatorar",
+        "remova",
+        "remover"
+    ];
+
+    return implementationVerbs.some(
+        (verb) =>
+            normalized === verb ||
+            normalized.startsWith(`${verb} `)
     );
 }
 
@@ -822,6 +869,39 @@ async function processMessage(
         );
 
         return await reviewCode({
+            message: normalizedMessage,
+            onActivity:
+                options.onActivity
+        });
+    }
+
+    const implementationFollowUp =
+        await handleImplementationFollowUp({
+            message: normalizedMessage,
+            onActivity:
+                options.onActivity,
+            generateImplementation:
+                options.generateImplementation
+        });
+
+    if (implementationFollowUp.handled) {
+        console.log(
+            "Orquestrador > ImplementationAgent (plano pendente)"
+        );
+
+        return implementationFollowUp.response;
+    }
+
+    if (
+        wantsImplementation(
+            normalized
+        )
+    ) {
+        console.log(
+            "Orquestrador > ImplementationAgent"
+        );
+
+        return await planImplementation({
             message: normalizedMessage,
             onActivity:
                 options.onActivity

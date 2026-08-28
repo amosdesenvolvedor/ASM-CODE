@@ -1,7 +1,9 @@
 const { spawn } = require("child_process");
+const path = require("path");
 
 const {
-    getProjectRoot
+    getProjectRoot,
+    isPathInsideProject
 } = require("./project-root");
 
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -70,7 +72,7 @@ function validateArgs(
             executable
         ];
 
-    const allowed =
+    const exactlyAllowed =
         allowedArgumentSets.some(
             (allowedArgs) => {
                 if (
@@ -94,7 +96,24 @@ function validateArgs(
             }
         );
 
-    if (!allowed) {
+    if (exactlyAllowed) {
+        return normalizedArgs;
+    }
+
+    const isSafeNodeSyntaxCheck =
+        executable === "node" &&
+        normalizedArgs.length === 2 &&
+        normalizedArgs[0] === "--check" &&
+        [".js", ".cjs", ".mjs"].includes(
+            path.extname(
+                normalizedArgs[1]
+            ).toLowerCase()
+        ) &&
+        isPathInsideProject(
+            normalizedArgs[1]
+        );
+
+    if (!isSafeNodeSyntaxCheck) {
         throw new Error(
             `Argumentos não permitidos para ${executable}.`
         );
