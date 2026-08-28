@@ -881,7 +881,9 @@ async function processMessage(
             onActivity:
                 options.onActivity,
             generateImplementation:
-                options.generateImplementation
+                options.generateImplementation,
+            transactionFailureAfter:
+                options.transactionFailureAfter
         });
 
     if (implementationFollowUp.handled) {

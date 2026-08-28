@@ -13,12 +13,13 @@ const {
 } = require("../electron/project-root");
 
 const {
+    inspectProjectFileCreationTarget,
+    isSensitiveProjectFilePath,
     listProjectDirectory,
     readProjectFileRange,
     readProjectTextFileForEditing,
     searchProjectFilesByName,
-    searchProjectText,
-    writeExistingProjectTextFile
+    searchProjectText
 } = require("../electron/project-files");
 
 const {
@@ -29,6 +30,10 @@ const {
     getImplementationPlan,
     saveImplementationPlan
 } = require("../electron/context-store");
+
+const {
+    applyFileTransaction
+} = require("./implementation/file-transaction");
 
 
 const MAX_PLAN_FILES = 5;
@@ -120,32 +125,188 @@ function hashContent(content) {
 }
 
 
-function isProtectedImplementationPath(relativePath) {
-    const baseName = path.basename(
-        relativePath
-    ).toLowerCase();
-
-    return (
-        baseName === ".env" ||
-        baseName.startsWith(".env.") ||
-        baseName.includes("credential") ||
-        [".key", ".pem", ".p12", ".pfx"].includes(
-            path.extname(baseName)
-        )
-    );
-}
-
-
 function extractFilePaths(message) {
     const files = [];
     const pattern =
-        /(?:^|[\s"'`(])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*\.[A-Za-z0-9_-]+)(?=$|[\s"'`)?,;:])/g;
+        /(?:^|[\s"'`(])((?:[A-Za-z]:[\\/]|\/)?(?:\.\.[\\/])*[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*\.[A-Za-z0-9_-]+)(?=$|[.\s"'`)?,;:])/g;
+    const environmentFilePattern =
+        /(?:^|[\s"'`(])((?:\.\.[\\/])*[A-Za-z0-9_.-]+(?:[\\/][A-Za-z0-9_.-]+)*[\\/]\.env(?:\.[A-Za-z0-9_-]+)?|\.env(?:\.[A-Za-z0-9_-]+)?)(?=$|[.\s"'`)?,;:])/g;
 
     for (const match of message.matchAll(pattern)) {
         addUnique(files, match[1]);
     }
 
+    for (const match of message.matchAll(
+        environmentFilePattern
+    )) {
+        addUnique(files, match[1]);
+    }
+
     return files;
+}
+
+
+function getFileOperations(plan) {
+    if (Array.isArray(plan.fileOperations)) {
+        return plan.fileOperations;
+    }
+
+    return (plan.files || []).map((file) => ({
+        path: file,
+        operation: "modify"
+    }));
+}
+
+
+function requestedOperation(
+    message,
+    requestedPath,
+    exists
+) {
+    const normalizedMessage = normalizeText(message);
+    const normalizedPath = normalizeText(requestedPath)
+        .replace(/\\/g, "/");
+    const pathIndex = normalizedMessage.indexOf(
+        normalizedPath
+    );
+    const preceding = pathIndex >= 0
+        ? normalizedMessage.slice(
+            Math.max(0, pathIndex - 80),
+            pathIndex
+        )
+        : normalizedMessage;
+    const createIndex = Math.max(
+        preceding.lastIndexOf("crie"),
+        preceding.lastIndexOf("criar")
+    );
+    const modifyIndex = Math.max(
+        preceding.lastIndexOf("altere"),
+        preceding.lastIndexOf("alterar"),
+        preceding.lastIndexOf("modifique"),
+        preceding.lastIndexOf("atualize")
+    );
+
+    if (createIndex > modifyIndex) {
+        return "create";
+    }
+
+    return exists ? "modify" : "create";
+}
+
+
+async function findExistingRequestedPath(requested) {
+    try {
+        const read = await readProjectFileRange(
+            requested,
+            1,
+            1
+        );
+
+        return read.relativePath;
+    } catch {
+        if (
+            requested.includes("/") ||
+            requested.includes("\\") ||
+            path.isAbsolute(requested) ||
+            path.win32.isAbsolute(requested)
+        ) {
+            return null;
+        }
+    }
+
+    try {
+        const result = searchProjectFilesByName(
+            requested,
+            MAX_SEARCH_RESULTS
+        );
+        const exact = result.results.filter((item) =>
+            item.name.toLowerCase() === requested.toLowerCase()
+        );
+
+        return exact.length === 1
+            ? exact[0].relativePath
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+
+async function resolveRequestedOperations(message) {
+    const requestedFiles = extractFilePaths(message);
+    const operations = [];
+    const rejections = [];
+
+    for (const requested of requestedFiles) {
+        const existingPath =
+            await findExistingRequestedPath(
+                requested
+            );
+        const operation = requestedOperation(
+            message,
+            requested,
+            existingPath !== null
+        );
+
+        try {
+            if (operation === "create") {
+                const target =
+                    inspectProjectFileCreationTarget(
+                        requested
+                    );
+
+                if (!operations.some((item) =>
+                    item.path === target.relativePath
+                )) {
+                    operations.push({
+                        path: target.relativePath,
+                        operation: "create",
+                        existsAtPlan: target.exists
+                    });
+                }
+            } else if (
+                existingPath &&
+                !isSensitiveProjectFilePath(
+                    existingPath
+                ) &&
+                !operations.some((item) =>
+                    item.path === existingPath
+                )
+            ) {
+                operations.push({
+                    path: existingPath,
+                    operation: "modify",
+                    existsAtPlan: true
+                });
+            }
+        } catch (error) {
+            rejections.push(
+                `${requested}: ${error.message}`
+            );
+        }
+
+        if (operations.length >= MAX_PLAN_FILES) {
+            break;
+        }
+    }
+
+    if (requestedFiles.length === 0) {
+        const existingFiles =
+            await resolveRequestedFiles(message);
+
+        for (const file of existingFiles) {
+            operations.push({
+                path: file,
+                operation: "modify",
+                existsAtPlan: true
+            });
+        }
+    }
+
+    return {
+        operations: operations.slice(0, MAX_PLAN_FILES),
+        rejections
+    };
 }
 
 
@@ -192,7 +353,7 @@ async function resolveRequestedFiles(message) {
                     1
                 );
                 if (
-                    !isProtectedImplementationPath(
+                    !isSensitiveProjectFilePath(
                         read.relativePath
                     )
                 ) {
@@ -219,7 +380,7 @@ async function resolveRequestedFiles(message) {
 
             if (exact.length === 1) {
                 if (
-                    !isProtectedImplementationPath(
+                    !isSensitiveProjectFilePath(
                         exact[0].relativePath
                     )
                 ) {
@@ -249,7 +410,7 @@ async function resolveRequestedFiles(message) {
 
         for (const item of result.results) {
             if (
-                !isProtectedImplementationPath(
+                !isSensitiveProjectFilePath(
                     item.relativePath
                 )
             ) {
@@ -276,7 +437,7 @@ async function resolveRequestedFiles(message) {
 
         for (const item of result.results) {
             if (
-                !isProtectedImplementationPath(
+                !isSensitiveProjectFilePath(
                     item.relativePath
                 )
             ) {
@@ -346,7 +507,7 @@ function runGit(args, projectRoot) {
 
 async function inspectGit(projectRoot, files) {
     const status = await runGit(
-        ["status", "--porcelain=v1"],
+        ["status", "--porcelain=v1", "--untracked-files=all"],
         projectRoot
     );
 
@@ -362,7 +523,7 @@ async function inspectGit(projectRoot, files) {
 
     const plannedStatus = files.length > 0
         ? await runGit(
-            ["status", "--porcelain=v1", "--", ...files],
+            ["status", "--porcelain=v1", "--untracked-files=all", "--", ...files],
             projectRoot
         )
         : { stdout: "" };
@@ -408,9 +569,13 @@ async function readPlanningEvidence(relativePath) {
 
 
 function buildPlanReport(plan) {
-    const files = plan.files.length > 0
-        ? plan.files.map((file) => `- ${file}`)
-        : ["- Nenhum arquivo existente foi identificado com segurança."];
+    const operations = getFileOperations(plan);
+    const createFiles = operations
+        .filter((item) => item.operation === "create")
+        .map((item) => item.path);
+    const modifyFiles = operations
+        .filter((item) => item.operation === "modify")
+        .map((item) => item.path);
 
     return [
         "PLANO DE IMPLEMENTAÇÃO",
@@ -423,8 +588,15 @@ function buildPlanReport(plan) {
         "Objetivo:",
         plan.objective,
         "",
-        "Arquivos que serão alterados:",
-        ...files,
+        "CRIAR:",
+        ...(createFiles.length > 0
+            ? createFiles.map((file) => `- ${file}`)
+            : ["- Nenhum."]),
+        "",
+        "ALTERAR:",
+        ...(modifyFiles.length > 0
+            ? modifyFiles.map((file) => `- ${file}`)
+            : ["- Nenhum."]),
         "",
         "Alterações previstas:",
         ...plan.changes.map(
@@ -442,9 +614,9 @@ function buildPlanReport(plan) {
         "",
         "Nenhum arquivo foi alterado.",
         "",
-        plan.files.length > 0
+        operations.length > 0
             ? "Para executar, confirme explicitamente."
-            : "Informe um arquivo existente ou detalhe melhor o escopo antes de aprovar."
+            : "Informe um caminho seguro ou detalhe melhor o escopo antes de aprovar."
     ].join("\n");
 }
 
@@ -470,29 +642,59 @@ async function planImplementation({
         "Localizando arquivos relevantes."
     );
 
-    const candidates = await resolveRequestedFiles(message);
+    const resolution = await resolveRequestedOperations(
+        message
+    );
+    const fileOperations = resolution.operations;
     const snapshots = [];
 
-    for (const relativePath of candidates) {
+    for (const fileOperation of fileOperations) {
         emitActivity(
             onActivity,
             "FileInspectorAgent",
-            `Lendo ${relativePath}.`,
-            { relativePath }
+            fileOperation.operation === "create"
+                ? `Validando destino ${fileOperation.path}.`
+                : `Lendo ${fileOperation.path}.`,
+            {
+                relativePath: fileOperation.path,
+                operation: fileOperation.operation
+            }
         );
 
-        try {
+        if (fileOperation.operation === "create") {
             snapshots.push(
-                await readPlanningEvidence(relativePath)
+                {
+                    relativePath: fileOperation.path,
+                    operation: "create",
+                    exists: fileOperation.existsAtPlan,
+                    size: null,
+                    hash: null
+                }
             );
-        } catch {
-            continue;
+        } else {
+            try {
+                snapshots.push({
+                    ...await readPlanningEvidence(
+                        fileOperation.path
+                    ),
+                    operation: "modify",
+                    exists: true
+                });
+            } catch {
+                continue;
+            }
         }
     }
 
     const files = snapshots.map(
         (snapshot) => snapshot.relativePath
     );
+    const safeOperations = fileOperations
+        .filter((item) => files.includes(item.path))
+        .map((item) => ({
+            path: item.path,
+            operation: item.operation
+        }));
 
     emitActivity(
         onActivity,
@@ -508,7 +710,7 @@ async function planImplementation({
 
     if (files.length === 0) {
         risks.push(
-            "Nenhum arquivo existente foi identificado; esta versão não cria arquivos novos automaticamente."
+            "Nenhum caminho de arquivo pôde ser validado com segurança."
         );
     } else if (files.length >= MAX_PLAN_FILES) {
         risks.push(
@@ -518,6 +720,23 @@ async function planImplementation({
         risks.push(
             "Impacto limitado aos arquivos listados, sujeito à validação do diff após a edição."
         );
+    }
+
+    for (const rejection of resolution.rejections) {
+        risks.push(
+            `Operação rejeitada durante o planejamento: ${rejection}`
+        );
+    }
+
+    for (const snapshot of snapshots) {
+        if (
+            snapshot.operation === "create" &&
+            snapshot.exists
+        ) {
+            risks.push(
+                `${snapshot.relativePath} já existe e não poderá ser criado sem revisar o plano.`
+            );
+        }
     }
 
     if (
@@ -559,18 +778,21 @@ async function planImplementation({
         originalRequest: message.trim(),
         objective: message.trim(),
         files,
+        fileOperations: safeOperations,
         excludedFiles: [],
-        changes: files.length > 0
-            ? files.map((file) =>
-                `Atualizar ${file} somente no necessário para atender ao objetivo.`
+        changes: safeOperations.length > 0
+            ? safeOperations.map((item) =>
+                item.operation === "create"
+                    ? `Criar ${item.path} como arquivo de texto, sem sobrescrever destino existente.`
+                    : `Atualizar ${item.path} somente no necessário para atender ao objetivo.`
             )
             : [
                 "Detalhar o escopo ou indicar um arquivo existente antes da execução."
             ],
         risks,
-        tests: files.some((file) =>
+        tests: safeOperations.some((item) =>
             [".js", ".cjs", ".mjs"].includes(
-                path.extname(file).toLowerCase()
+                path.extname(item.path).toLowerCase()
             )
         )
             ? ["Executar node --check nos arquivos JavaScript alterados."]
@@ -676,18 +898,23 @@ function revisePlan(projectRoot, plan, message) {
     const files = plan.files.filter(
         (file) => !excludedSet.has(file)
     );
+    const fileOperations = getFileOperations(plan)
+        .filter((item) => files.includes(item.path));
     const now = new Date().toISOString();
     const updated = {
         ...plan,
         files,
+        fileOperations,
         excludedFiles: [
             ...new Set([
                 ...plan.excludedFiles,
                 ...excluded
             ])
         ],
-        changes: files.map((file) =>
-            `Atualizar ${file} somente no necessário para atender ao objetivo revisado.`
+        changes: fileOperations.map((item) =>
+            item.operation === "create"
+                ? `Criar ${item.path} conforme o objetivo revisado.`
+                : `Atualizar ${item.path} somente no necessário para atender ao objetivo revisado.`
         ),
         snapshots: plan.snapshots.filter(
             (snapshot) => files.includes(snapshot.relativePath)
@@ -765,7 +992,7 @@ async function defaultGenerateImplementation({
 
         totalChars += file.content.length;
         fileSections.push(
-            `ARQUIVO: ${file.relativePath}\n${file.content}`
+            `OPERAÇÃO: ${file.operation}\nARQUIVO: ${file.relativePath}\n${file.content}`
         );
     }
 
@@ -775,7 +1002,7 @@ async function defaultGenerateImplementation({
             content: [
                 "Você gera alterações pequenas e conservadoras.",
                 "Responda somente JSON válido no formato:",
-                '{"changes":[{"relativePath":"arquivo","content":"conteúdo completo"}]}',
+                '{"changes":[{"relativePath":"arquivo","operation":"create|modify","content":"conteúdo completo"}]}',
                 "Use somente caminhos fornecidos.",
                 "Não crie arquivos, não remova funcionalidades não relacionadas e preserve o restante integralmente."
             ].join("\n")
@@ -808,7 +1035,12 @@ function validateGeneratedChanges(
         );
     }
 
-    const allowed = new Set(plan.files);
+    const allowed = new Map(
+        getFileOperations(plan).map((item) => [
+            item.path,
+            item.operation
+        ])
+    );
     const changes = [];
     const extraFiles = [];
 
@@ -824,8 +1056,33 @@ function validateGeneratedChanges(
         }
 
         if (!allowed.has(change.relativePath)) {
-            addUnique(extraFiles, change.relativePath);
+            if (!extraFiles.some((item) =>
+                item.path === change.relativePath
+            )) {
+                extraFiles.push({
+                    path: change.relativePath,
+                    operation:
+                        ["create", "modify"].includes(
+                            change.operation
+                        )
+                            ? change.operation
+                            : "create"
+                });
+            }
             continue;
+        }
+
+        const approvedOperation = allowed.get(
+            change.relativePath
+        );
+
+        if (
+            change.operation &&
+            change.operation !== approvedOperation
+        ) {
+            throw new Error(
+                `A operação de ${change.relativePath} não corresponde ao plano aprovado.`
+            );
         }
 
         if (changes.some((item) =>
@@ -838,6 +1095,7 @@ function validateGeneratedChanges(
 
         changes.push({
             relativePath: change.relativePath,
+            operation: approvedOperation,
             content: change.content
         });
     }
@@ -867,9 +1125,11 @@ function validateChangeSafety(
     );
 
     for (const change of changes) {
-        const original = sourceByPath.get(
-            change.relativePath
-        );
+        const original = change.operation === "create"
+            ? ""
+            : sourceByPath.get(
+                change.relativePath
+            );
 
         if (typeof original !== "string") {
             throw new Error(
@@ -921,6 +1181,22 @@ async function verifyPlanSnapshots(plan) {
 
     for (const snapshot of plan.snapshots) {
         try {
+            if (snapshot.operation === "create") {
+                const target =
+                    inspectProjectFileCreationTarget(
+                        snapshot.relativePath
+                    );
+
+                if (
+                    snapshot.exists !== false ||
+                    target.exists
+                ) {
+                    changed.push(snapshot.relativePath);
+                }
+
+                continue;
+            }
+
             const current = readProjectTextFileForEditing(
                 snapshot.relativePath
             );
@@ -947,18 +1223,44 @@ async function revisePlanForExtraFiles(
 ) {
     const snapshots = [...plan.snapshots];
     const files = [...plan.files];
+    const fileOperations = [...getFileOperations(plan)];
 
-    for (const relativePath of extraFiles) {
+    for (const extraFile of extraFiles) {
         if (files.length >= MAX_PLAN_FILES) {
             break;
         }
 
         try {
-            const snapshot = await readPlanningEvidence(
-                relativePath
-            );
+            let snapshot;
+
+            if (extraFile.operation === "create") {
+                const target =
+                    inspectProjectFileCreationTarget(
+                        extraFile.path
+                    );
+                snapshot = {
+                    relativePath: target.relativePath,
+                    operation: "create",
+                    exists: target.exists,
+                    size: null,
+                    hash: null
+                };
+            } else {
+                snapshot = {
+                    ...await readPlanningEvidence(
+                        extraFile.path
+                    ),
+                    operation: "modify",
+                    exists: true
+                };
+            }
+
             addUnique(files, snapshot.relativePath);
             snapshots.push(snapshot);
+            fileOperations.push({
+                path: snapshot.relativePath,
+                operation: extraFile.operation
+            });
         } catch {
             continue;
         }
@@ -970,15 +1272,18 @@ async function revisePlanForExtraFiles(
     const updated = {
         ...plan,
         files,
+        fileOperations,
         snapshots,
-        changes: files.map((file) =>
-            `Atualizar ${file} somente no necessário para atender ao objetivo.`
+        changes: fileOperations.map((item) =>
+            item.operation === "create"
+                ? `Criar ${item.path} sem sobrescrever arquivo existente.`
+                : `Atualizar ${item.path} somente no necessário para atender ao objetivo.`
         ),
         risks: [
             ...plan.risks,
             added.length > 0
                 ? `A execução indicou arquivo(s) adicional(is): ${added.join(", ")}. É necessária nova aprovação.`
-                : `A execução indicou arquivo(s) fora do plano que não puderam ser adicionados com segurança: ${extraFiles.join(", ")}.`
+                : `A execução indicou arquivo(s) fora do plano que não puderam ser adicionados com segurança: ${extraFiles.map((item) => item.path).join(", ")}.`
         ],
         status: "pending_approval",
         updatedAt: new Date().toISOString(),
@@ -1053,13 +1358,15 @@ function buildExecutionReport({
         "",
         "Arquivos alterados:",
         ...(changes.length > 0
-            ? changes.map((change) => `- ${change.relativePath}`)
+            ? changes.map((change) =>
+                `- ${change.relativePath} (${change.operation === "create" ? "criado" : "alterado"})`
+            )
             : ["- Nenhum arquivo."]),
         "",
         "Alterações realizadas:",
         ...(changes.length > 0
             ? changes.map((change) =>
-                `- ${change.relativePath}: escrita segura concluída.`
+                `- ${change.relativePath}: ${change.operation === "create" ? "criação exclusiva" : "escrita atômica"} concluída.`
             )
             : ["- Nenhuma."]),
         "",
@@ -1130,7 +1437,8 @@ function failExecution({
 async function executePlan({
     plan,
     onActivity,
-    generateImplementation
+    generateImplementation,
+    transactionFailureAfter = null
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1147,7 +1455,7 @@ async function executePlan({
         return [
             "EXECUÇÃO BLOQUEADA",
             "",
-            "O plano não possui arquivo existente aprovado.",
+            "O plano não possui operação de arquivo aprovada.",
             "Nenhum arquivo foi alterado."
         ].join("\n");
     }
@@ -1214,13 +1522,26 @@ async function executePlan({
     };
     saveImplementationPlan(projectRoot, updatedPlan);
 
-    const sourceFiles = updatedPlan.files.map((relativePath) => {
-        const file = readProjectTextFileForEditing(relativePath);
-        return {
-            relativePath: file.relativePath,
-            content: file.content
-        };
-    });
+    const sourceFiles = getFileOperations(updatedPlan)
+        .map((fileOperation) => {
+            if (fileOperation.operation === "create") {
+                return {
+                    relativePath: fileOperation.path,
+                    operation: "create",
+                    content: ""
+                };
+            }
+
+            const file = readProjectTextFileForEditing(
+                fileOperation.path
+            );
+
+            return {
+                relativePath: file.relativePath,
+                operation: "modify",
+                content: file.content
+            };
+        });
 
     emitActivity(
         onActivity,
@@ -1311,16 +1632,17 @@ async function executePlan({
         });
     }
 
-    const writes = [];
+    let writes = [];
 
     try {
-        for (const change of validated.changes) {
-            writeExistingProjectTextFile(
-                change.relativePath,
-                change.content
-            );
-            writes.push(change);
-        }
+        const transaction = applyFileTransaction({
+            fileOperations:
+                getFileOperations(updatedPlan),
+            changes: validated.changes,
+            failAfterOperations:
+                transactionFailureAfter
+        });
+        writes = transaction.applied;
     } catch (error) {
         const gitAfterFailure = await inspectGit(
             projectRoot,
@@ -1331,8 +1653,8 @@ async function executePlan({
             projectRoot,
             plan: updatedPlan,
             reason:
-                `A escrita segura falhou: ${error.message}. Verifique possíveis alterações parciais antes de replanejar.`,
-            changes: writes,
+                `A transação de arquivos falhou: ${error.message}${error.rollback ? ` Rollback: ${error.rollback.successful ? "concluído" : "incompleto"}.` : ""}`,
+            changes: [],
             gitAfter: gitAfterFailure
         });
     }
@@ -1421,7 +1743,8 @@ async function executePlan({
 async function handleImplementationFollowUp({
     message,
     onActivity = null,
-    generateImplementation = null
+    generateImplementation = null,
+    transactionFailureAfter = null
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1470,7 +1793,8 @@ async function handleImplementationFollowUp({
             response: await executePlan({
                 plan,
                 onActivity,
-                generateImplementation
+                generateImplementation,
+                transactionFailureAfter
             })
         };
     }

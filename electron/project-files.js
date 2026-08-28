@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
+const crypto = require("crypto");
 
 const {
     getProjectRoot,
@@ -20,6 +21,8 @@ const MAX_TEXT_RESULT_LENGTH = 300;
 
 const MAX_EDIT_FILE_SIZE = 1024 * 1024;
 const MAX_EDIT_CONTENT_SIZE = 1024 * 1024;
+
+const creationRollbackReceipts = new Map();
 
 const IGNORED_DIRECTORIES = new Set([
     "node_modules",
@@ -136,6 +139,318 @@ function isProbablyBinaryFile(filePath) {
         return false;
     } finally {
         fs.closeSync(fileDescriptor);
+    }
+}
+
+
+function isSensitiveProjectFilePath(relativePath) {
+    const baseName = path.basename(
+        relativePath
+    ).toLowerCase();
+
+    return (
+        baseName === ".env" ||
+        baseName.startsWith(".env.") ||
+        baseName.includes("credential") ||
+        [".key", ".pem", ".p12", ".pfx"].includes(
+            path.extname(baseName)
+        )
+    );
+}
+
+
+function inspectProjectFileCreationTarget(relativePath) {
+    const projectRoot = getProjectRoot();
+
+    if (projectRoot === null) {
+        throw new Error("Nenhum projeto ativo nesta sessão.");
+    }
+
+    if (
+        typeof relativePath !== "string" ||
+        !relativePath.trim()
+    ) {
+        throw new Error("Caminho de arquivo inválido.");
+    }
+
+    const requestedPath = relativePath.trim();
+
+    if (
+        path.isAbsolute(requestedPath) ||
+        path.win32.isAbsolute(requestedPath)
+    ) {
+        throw new Error(
+            "A criação exige um caminho relativo dentro do projeto."
+        );
+    }
+
+    const lexicalTarget = path.resolve(
+        projectRoot,
+        requestedPath
+    );
+    const lexicalRelative = path.relative(
+        projectRoot,
+        lexicalTarget
+    );
+
+    if (
+        lexicalRelative === "" ||
+        lexicalRelative.startsWith("..") ||
+        path.isAbsolute(lexicalRelative)
+    ) {
+        throw new Error(
+            "Acesso fora do projeto bloqueado."
+        );
+    }
+
+    if (isSensitiveProjectFilePath(lexicalRelative)) {
+        throw new Error(
+            "Criação de arquivo sensível bloqueada."
+        );
+    }
+
+    const lexicalParent = path.dirname(
+        lexicalTarget
+    );
+    let realParent;
+
+    try {
+        realParent = fs.realpathSync(
+            lexicalParent
+        );
+    } catch (error) {
+        if (error.code === "ENOENT") {
+            throw new Error(
+                "Diretório pai não existe."
+            );
+        }
+
+        throw error;
+    }
+
+    const parentRelative = path.relative(
+        projectRoot,
+        realParent
+    );
+
+    if (
+        !isPathInsideProject(parentRelative) ||
+        !fs.statSync(realParent).isDirectory()
+    ) {
+        throw new Error(
+            "Diretório pai fora do projeto ou inválido."
+        );
+    }
+
+    const targetPath = path.join(
+        realParent,
+        path.basename(lexicalTarget)
+    );
+    const canonicalRelativePath = path.relative(
+        projectRoot,
+        targetPath
+    );
+    let exists = false;
+
+    try {
+        fs.lstatSync(targetPath);
+        exists = true;
+    } catch (error) {
+        if (error.code !== "ENOENT") {
+            throw error;
+        }
+    }
+
+    return {
+        requestedPath,
+        relativePath: canonicalRelativePath,
+        parentRelativePath: parentRelative,
+        exists
+    };
+}
+
+
+function createProjectTextFile(
+    relativePath,
+    content
+) {
+    if (typeof content !== "string") {
+        throw new Error("Conteúdo do arquivo inválido.");
+    }
+
+    if (content.includes("\0")) {
+        throw new Error(
+            "Conteúdo binário não pode ser criado como texto."
+        );
+    }
+
+    const contentSize = Buffer.byteLength(
+        content,
+        "utf8"
+    );
+
+    if (contentSize > MAX_EDIT_CONTENT_SIZE) {
+        throw new Error(
+            `Novo conteúdo excede o limite permitido de ${MAX_EDIT_CONTENT_SIZE} bytes.`
+        );
+    }
+
+    const target = inspectProjectFileCreationTarget(
+        relativePath
+    );
+
+    if (target.exists) {
+        throw new Error(
+            "Arquivo já existe. Use a operação de edição."
+        );
+    }
+
+    const projectRoot = getProjectRoot();
+    const absolutePath = path.resolve(
+        projectRoot,
+        target.relativePath
+    );
+    let fileDescriptor = null;
+    let created = false;
+
+    try {
+        fileDescriptor = fs.openSync(
+            absolutePath,
+            "wx",
+            0o644
+        );
+        created = true;
+
+        fs.writeFileSync(
+            fileDescriptor,
+            content,
+            { encoding: "utf8" }
+        );
+        fs.fsyncSync(fileDescriptor);
+        fs.closeSync(fileDescriptor);
+        fileDescriptor = null;
+
+        const stats = fs.statSync(absolutePath);
+        const rollbackToken =
+            crypto.randomUUID();
+        const receipt = {
+            rollbackToken,
+            relativePath: target.relativePath,
+            device: stats.dev,
+            inode: stats.ino,
+            size: stats.size,
+            contentHash: crypto
+                .createHash("sha256")
+                .update(content, "utf8")
+                .digest("hex")
+        };
+
+        creationRollbackReceipts.set(
+            rollbackToken,
+            receipt
+        );
+
+        return {
+            relativePath: target.relativePath,
+            bytesWritten: contentSize,
+            success: true,
+            rollbackToken
+        };
+    } catch (error) {
+        if (fileDescriptor !== null) {
+            try {
+                fs.closeSync(fileDescriptor);
+            } catch {
+                // Ignora falha secundária de fechamento.
+            }
+        }
+
+        if (created) {
+            try {
+                fs.unlinkSync(absolutePath);
+            } catch {
+                // A falha original continua sendo a principal.
+            }
+        }
+
+        throw error;
+    }
+}
+
+
+function rollbackCreatedProjectTextFile(creationResult) {
+    if (
+        !creationResult ||
+        typeof creationResult.rollbackToken !== "string"
+    ) {
+        throw new Error(
+            "Recibo de criação inválido para rollback."
+        );
+    }
+
+    const receipt = creationRollbackReceipts.get(
+        creationResult.rollbackToken
+    );
+
+    if (
+        !receipt ||
+        receipt.relativePath !== creationResult.relativePath
+    ) {
+        throw new Error(
+            "Rollback de criação não autorizado."
+        );
+    }
+
+    if (!isPathInsideProject(receipt.relativePath)) {
+        throw new Error(
+            "Arquivo de rollback fora do projeto bloqueado."
+        );
+    }
+
+    const absolutePath = path.resolve(
+        getProjectRoot(),
+        receipt.relativePath
+    );
+    const stats = fs.statSync(absolutePath);
+    const currentHash = crypto
+        .createHash("sha256")
+        .update(
+            fs.readFileSync(absolutePath)
+        )
+        .digest("hex");
+
+    if (
+        !stats.isFile() ||
+        stats.dev !== receipt.device ||
+        stats.ino !== receipt.inode ||
+        stats.size !== receipt.size ||
+        currentHash !== receipt.contentHash
+    ) {
+        throw new Error(
+            "O arquivo criado mudou e não pode ser removido automaticamente."
+        );
+    }
+
+    fs.unlinkSync(absolutePath);
+    creationRollbackReceipts.delete(
+        creationResult.rollbackToken
+    );
+
+    return {
+        relativePath: receipt.relativePath,
+        removed: true
+    };
+}
+
+
+function finalizeCreatedProjectTextFile(creationResult) {
+    if (
+        creationResult &&
+        typeof creationResult.rollbackToken === "string"
+    ) {
+        creationRollbackReceipts.delete(
+            creationResult.rollbackToken
+        );
     }
 }
 
@@ -735,10 +1050,15 @@ function writeExistingProjectTextFile(
 
 
 module.exports = {
+    createProjectTextFile,
+    finalizeCreatedProjectTextFile,
+    inspectProjectFileCreationTarget,
+    isSensitiveProjectFilePath,
     listProjectDirectory,
     readProjectFileRange,
     readProjectTextFileForEditing,
     searchProjectFilesByName,
     searchProjectText,
+    rollbackCreatedProjectTextFile,
     writeExistingProjectTextFile
 };
