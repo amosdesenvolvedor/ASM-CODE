@@ -13,6 +13,10 @@ const {
 } = require("./debug-agent");
 
 const {
+    reviewCode
+} = require("./code-review-agent");
+
+const {
     getProjectRoot
 } = require("../electron/project-root");
 
@@ -221,6 +225,67 @@ function wantsDebugDiagnosis(
     return debugTerms.some(
         (term) =>
             normalized.includes(term)
+    );
+}
+
+
+function wantsCodeReview(
+    normalized
+) {
+    const explicitReviewTerms = [
+        "code review",
+        "qualidade deste modulo",
+        "qualidade desse modulo",
+        "revisao de codigo",
+        "revisao do codigo",
+        "revise este projeto",
+        "revise o codigo",
+        "revise o projeto",
+        "revise esse arquivo",
+        "revise este arquivo",
+        "codigo problematico",
+        "procurando problemas",
+        "procure problemas"
+    ];
+
+    if (
+        explicitReviewTerms.some(
+            (term) => normalized.includes(term)
+        )
+    ) {
+        return true;
+    }
+
+    const hasReviewVerb =
+        normalized.includes("revise") ||
+        normalized.includes("revisar") ||
+        normalized.includes("analise");
+
+    return (
+        hasReviewVerb &&
+        extractLikelyFilePath(normalized) !== null
+    );
+}
+
+
+function hasStrongDebugIntent(
+    normalized
+) {
+    const terms = [
+        "bug",
+        "diagnostique",
+        "erro",
+        "falha",
+        "investigue",
+        "stack trace",
+        "stacktrace",
+        "typeerror",
+        "referenceerror",
+        "syntaxerror"
+    ];
+
+    return terms.some(
+        (term) => normalized.includes(term)
     );
 }
 
@@ -730,8 +795,10 @@ async function processMessage(
     }
 
     if (
-        wantsDebugDiagnosis(
-            normalized
+        wantsDebugDiagnosis(normalized) &&
+        (
+            !wantsCodeReview(normalized) ||
+            hasStrongDebugIntent(normalized)
         )
     ) {
         console.log(
@@ -739,6 +806,22 @@ async function processMessage(
         );
 
         return await diagnose({
+            message: normalizedMessage,
+            onActivity:
+                options.onActivity
+        });
+    }
+
+    if (
+        wantsCodeReview(
+            normalized
+        )
+    ) {
+        console.log(
+            "Orquestrador > CodeReviewAgent"
+        );
+
+        return await reviewCode({
             message: normalizedMessage,
             onActivity:
                 options.onActivity
