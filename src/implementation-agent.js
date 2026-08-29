@@ -7,6 +7,10 @@ const {
 const {
     chat
 } = require("./llm");
+const {
+    compileContext:
+        defaultCompileContext
+} = require("./context/context-compiler");
 
 const {
     getProjectRoot
@@ -980,9 +984,12 @@ function parseGeneratedChanges(response) {
 
 async function defaultGenerateImplementation({
     plan,
-    files
+    files,
+    compileContext = defaultCompileContext,
+    llmChat = chat,
+    onContextCompiled = null,
+    onActivity = null
 }) {
-    const fileSections = [];
     let totalChars = 0;
 
     for (const file of files) {
@@ -996,31 +1003,50 @@ async function defaultGenerateImplementation({
         }
 
         totalChars += file.content.length;
-        fileSections.push(
-            `OPERAÇÃO: ${file.operation}\nARQUIVO: ${file.relativePath}\n${file.content}`
-        );
     }
 
-    const response = await chat([
-        {
-            role: "system",
-            content: [
-                "Você gera alterações pequenas e conservadoras.",
-                "Responda somente JSON válido no formato:",
-                '{"changes":[{"relativePath":"arquivo","operation":"create|modify","content":"conteúdo completo"}]}',
-                "Use somente caminhos fornecidos.",
-                "Não crie arquivos, não remova funcionalidades não relacionadas e preserve o restante integralmente."
-            ].join("\n")
+    const compiled = compileContext({
+        agentName: "ImplementationAgent",
+        userMessage: plan.objective,
+        projectContext: {
+            projectRoot: plan.projectRoot,
+            projectName: plan.projectName
         },
-        {
-            role: "user",
+        relevantFiles: files.map((file) => ({
+            relativePath: file.relativePath,
             content: [
-                `OBJETIVO: ${plan.objective}`,
-                "",
-                ...fileSections
+                `OPERAÇÃO APROVADA: ${file.operation}`,
+                file.content
             ].join("\n")
+        })),
+        fixedRules: [
+            "Gere alterações pequenas e conservadoras.",
+            "Responda somente JSON válido no formato:",
+            '{"changes":[{"relativePath":"arquivo","operation":"create|modify","content":"conteúdo completo"}]}',
+            "Use somente caminhos fornecidos e preserve o restante integralmente."
+        ],
+        options: {
+            budget: {
+                files: 17000,
+                maxFiles: 5
+            }
         }
-    ]);
+    });
+
+    if (typeof onContextCompiled === "function") {
+        onContextCompiled(compiled.metadata);
+    }
+
+    emitActivity(
+        onActivity,
+        "ContextCompiler",
+        `Contexto de geração reduzido para aproximadamente ${compiled.metadata.estimatedTokens} tokens.`,
+        compiled.metadata
+    );
+
+    const response = await llmChat(
+        compiled.messages
+    );
 
     return parseGeneratedChanges(response);
 }
@@ -1473,7 +1499,10 @@ async function executePlan({
     onActivity,
     generateImplementation,
     transactionFailureAfter = null,
-    reviewImplementation = defaultReviewImplementation
+    reviewImplementation = defaultReviewImplementation,
+    compileContext = defaultCompileContext,
+    llmChat = chat,
+    onContextCompiled = null
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1597,7 +1626,11 @@ async function executePlan({
         generated = parseGeneratedChanges(
             await generator({
                 plan: updatedPlan,
-                files: sourceFiles
+                files: sourceFiles,
+                compileContext,
+                llmChat,
+                onContextCompiled,
+                onActivity
             })
         );
     } catch (error) {
@@ -1808,7 +1841,10 @@ async function handleImplementationFollowUp({
     onActivity = null,
     generateImplementation = null,
     transactionFailureAfter = null,
-    reviewImplementation = defaultReviewImplementation
+    reviewImplementation = defaultReviewImplementation,
+    compileContext = defaultCompileContext,
+    llmChat = chat,
+    onContextCompiled = null
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1859,7 +1895,10 @@ async function handleImplementationFollowUp({
                 onActivity,
                 generateImplementation,
                 transactionFailureAfter,
-                reviewImplementation
+                reviewImplementation,
+                compileContext,
+                llmChat,
+                onContextCompiled
             })
         };
     }

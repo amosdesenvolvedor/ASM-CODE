@@ -279,6 +279,8 @@ ipcMain.handle(
                         normalizedContent,
                         history,
                         {
+                            contextSnapshot:
+                                snapshot,
                             onActivity:
                                 (activity) => {
                                     if (

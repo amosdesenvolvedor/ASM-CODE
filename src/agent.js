@@ -3,6 +3,10 @@ const path = require("path");
 const {
     chat
 } = require("./llm");
+const {
+    compileContext:
+        defaultCompileContext
+} = require("./context/context-compiler");
 
 const {
     analyzeProject
@@ -33,10 +37,6 @@ const {
 } = require("../electron/project-files");
 
 
-const MAX_HISTORY_MESSAGES = 6;
-const MAX_HISTORY_CHARS = 6000;
-
-
 function normalizeText(text) {
     return text
         .normalize("NFD")
@@ -46,74 +46,6 @@ function normalizeText(text) {
         )
         .toLowerCase()
         .trim();
-}
-
-
-function compactHistory(history) {
-    if (!Array.isArray(history)) {
-        return [];
-    }
-
-    const recent =
-        history
-            .filter((message) => {
-                return (
-                    message &&
-                    (
-                        message.role ===
-                            "user" ||
-                        message.role ===
-                            "assistant"
-                    ) &&
-                    typeof message.content ===
-                        "string" &&
-                    message.content.trim()
-                );
-            })
-            .slice(
-                -MAX_HISTORY_MESSAGES
-            );
-
-    let totalChars = 0;
-
-    const compact = [];
-
-    for (
-        let index =
-            recent.length - 1;
-        index >= 0;
-        index--
-    ) {
-        const message =
-            recent[index];
-
-        const remaining =
-            MAX_HISTORY_CHARS -
-            totalChars;
-
-        if (remaining <= 0) {
-            break;
-        }
-
-        const content =
-            message.content
-                .trim()
-                .slice(
-                    0,
-                    remaining
-                );
-
-        compact.unshift({
-            role:
-                message.role,
-            content
-        });
-
-        totalChars +=
-            content.length;
-    }
-
-    return compact;
 }
 
 
@@ -599,31 +531,6 @@ function formatTextSearchResult(
 }
 
 
-function buildOneShotSystemPrompt(
-    projectRoot
-) {
-    return `
-Você é a IA Local DEV, especializada em programação.
-
-Projeto ativo:
-${projectRoot}
-
-REGRAS:
-
-- Responda somente à solicitação atual.
-- Seja objetivo.
-- Não invente arquivos, resultados ou execuções.
-- Você não possui ferramentas nesta chamada.
-- Se precisar de um arquivo que não foi fornecido no contexto, diga qual arquivo precisa ser analisado.
-- Não afirme que executou comandos.
-- Não afirme que leu arquivos que não estejam no contexto recebido.
-- Não tente iniciar investigações adicionais.
-- Não gere chamadas JSON de ferramentas.
-- Trabalhe apenas com o projeto ativo.
-`;
-}
-
-
 async function runDeterministicAction(
     userMessage,
     projectRoot
@@ -885,7 +792,13 @@ async function processMessage(
             transactionFailureAfter:
                 options.transactionFailureAfter,
             reviewImplementation:
-                options.reviewImplementation
+                options.reviewImplementation,
+            compileContext:
+                options.compileContext,
+            llmChat:
+                options.llmChat,
+            onContextCompiled:
+                options.onContextCompiled
         });
 
     if (implementationFollowUp.handled) {
@@ -932,27 +845,48 @@ async function processMessage(
         "Orquestrador > usando LLM uma única vez"
     );
 
-    const messages = [
-        {
-            role: "system",
-            content:
-                buildOneShotSystemPrompt(
-                    projectRoot
-                )
-        },
-        ...compactHistory(
-            history
-        ),
-        {
-            role: "user",
-            content:
-                normalizedMessage
-        }
-    ];
+    const contextSnapshot =
+        options.contextSnapshot || {};
+    const compileContext =
+        options.compileContext ||
+        defaultCompileContext;
+    const compiled = compileContext({
+        agentName: "GeneralAgent",
+        userMessage: normalizedMessage,
+        history,
+        projectContext: { projectRoot },
+        recentFiles:
+            contextSnapshot.recentFiles,
+        recentToolResults:
+            contextSnapshot.recentToolResults,
+        fixedRules: [
+            "Se precisar de arquivo não fornecido, informe qual precisa ser analisado.",
+            "Não afirme que executou comandos ou leu conteúdo ausente.",
+            "Você não possui ferramentas nesta chamada."
+        ]
+    });
 
-    return await chat(
-        messages
-    );
+    if (typeof options.onContextCompiled === "function") {
+        options.onContextCompiled(compiled.metadata);
+    }
+
+    if (typeof options.onActivity === "function") {
+        try {
+            options.onActivity({
+                agent: "ContextCompiler",
+                message:
+                    `Contexto reduzido para aproximadamente ${compiled.metadata.estimatedTokens} tokens.`,
+                data: compiled.metadata,
+                createdAt: new Date().toISOString()
+            });
+        } catch {
+            // O painel não pode interromper a chamada ao LLM.
+        }
+    }
+
+    const llmChat = options.llmChat || chat;
+
+    return await llmChat(compiled.messages);
 }
 
 
