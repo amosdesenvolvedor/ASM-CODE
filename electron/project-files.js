@@ -4,6 +4,16 @@ const readline = require("readline");
 const crypto = require("crypto");
 
 const {
+    fingerprintFromStats,
+    getFileRange,
+    invalidatePath,
+    setFileRange
+} = require("../src/cache/file-cache");
+const {
+    invalidateContextForFile
+} = require("../src/cache/context-cache");
+
+const {
     getProjectRoot,
     isPathInsideProject
 } = require("./project-root");
@@ -23,6 +33,11 @@ const MAX_EDIT_FILE_SIZE = 1024 * 1024;
 const MAX_EDIT_CONTENT_SIZE = 1024 * 1024;
 
 const creationRollbackReceipts = new Map();
+
+function invalidateCachedProjectFile(projectRoot, relativePath) {
+    invalidatePath(projectRoot, relativePath);
+    invalidateContextForFile(projectRoot, relativePath);
+}
 
 const IGNORED_DIRECTORIES = new Set([
     "node_modules",
@@ -350,6 +365,11 @@ function createProjectTextFile(
             receipt
         );
 
+        invalidateCachedProjectFile(
+            projectRoot,
+            target.relativePath
+        );
+
         return {
             relativePath: target.relativePath,
             bytesWritten: contentSize,
@@ -432,6 +452,10 @@ function rollbackCreatedProjectTextFile(creationResult) {
     }
 
     fs.unlinkSync(absolutePath);
+    invalidateCachedProjectFile(
+        getProjectRoot(),
+        receipt.relativePath
+    );
     creationRollbackReceipts.delete(
         creationResult.rollbackToken
     );
@@ -513,6 +537,23 @@ async function readProjectFileRange(
         );
     }
 
+    const realRelativePath = path.relative(
+        projectRoot,
+        realPath
+    );
+    const fingerprint = fingerprintFromStats(stats);
+    const cached = getFileRange({
+        projectRoot,
+        relativePath: realRelativePath,
+        startLine,
+        maxLines,
+        fingerprint
+    });
+
+    if (cached) {
+        return cached;
+    }
+
     const input = fs.createReadStream(realPath, {
         encoding: "utf8"
     });
@@ -550,11 +591,8 @@ async function readProjectFileRange(
         input.destroy();
     }
 
-    return {
-        relativePath: path.relative(
-            projectRoot,
-            realPath
-        ),
+    const result = {
+        relativePath: realRelativePath,
         startLine,
         endLine:
             lines.length > 0
@@ -564,6 +602,17 @@ async function readProjectFileRange(
         hasMore,
         lines
     };
+
+    setFileRange({
+        projectRoot,
+        relativePath: realRelativePath,
+        startLine,
+        maxLines,
+        fingerprint,
+        value: result
+    });
+
+    return result;
 }
 
 
@@ -1019,6 +1068,11 @@ function writeExistingProjectTextFile(
         temporaryCreated = false;
 
         const updatedStats = fs.statSync(realPath);
+
+        invalidateCachedProjectFile(
+            projectRoot,
+            realRelativePath
+        );
 
         return {
             relativePath: realRelativePath,

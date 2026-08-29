@@ -1008,6 +1008,7 @@ async function defaultGenerateImplementation({
 
     const compiled = compileContext({
         agentName: "ImplementationAgent",
+        projectRoot: plan.projectRoot,
         userMessage: plan.objective,
         projectContext: {
             projectRoot: plan.projectRoot,

@@ -8,6 +8,11 @@ const {
     buildSystemPrompt,
     buildUserPrompt
 } = require("./prompt-builder");
+const {
+    createContextKey,
+    getCompiledContext,
+    setCompiledContext
+} = require("../cache/context-cache");
 
 const GENERAL_RULES = [
     "Responda somente à tarefa atual usando evidências fornecidas.",
@@ -243,7 +248,7 @@ function minimalFallback(agentName, userMessage, error) {
     };
 }
 
-function compileContext(input = {}) {
+function compileContextUncached(input = {}) {
     const startedAt = Date.now();
     let agentName = "GeneralAgent";
     let userMessage = "";
@@ -480,7 +485,46 @@ function compileContext(input = {}) {
     }
 }
 
+function compileContext(input = {}) {
+    let key = null;
+
+    try {
+        key = createContextKey(input);
+        const cached = getCompiledContext(key);
+
+        if (cached) {
+            cached.metadata.cacheHit = true;
+            cached.metadata.compileDurationMs = 0;
+            return cached;
+        }
+    } catch {
+        // Uma entrada incomum não deve impedir a compilação normal.
+    }
+
+    const compiled = compileContextUncached(input);
+    compiled.metadata.cacheHit = false;
+
+    if (key && !compiled.metadata.fallbackUsed) {
+        const files = normalizeFiles(
+            input.relevantFiles || input.recentFiles
+        ).map((file) => file.path);
+
+        setCompiledContext(key, compiled, {
+            projectRoot: typeof input.projectRoot === "string"
+                ? input.projectRoot
+                : input.projectContext &&
+                    typeof input.projectContext.projectRoot === "string"
+                    ? input.projectContext.projectRoot
+                    : null,
+            files
+        });
+    }
+
+    return compiled;
+}
+
 module.exports = {
     compileContext,
+    compileContextUncached,
     minimalFallback
 };

@@ -992,6 +992,7 @@ async function processMessage(
         defaultCompileContext;
     const compiled = compileContext({
         agentName: "GeneralAgent",
+        projectRoot,
         userMessage: normalizedMessage,
         history,
         projectContext: { projectRoot },
