@@ -988,7 +988,8 @@ async function defaultGenerateImplementation({
     compileContext = defaultCompileContext,
     llmChat = chat,
     onContextCompiled = null,
-    onActivity = null
+    onActivity = null,
+    stageContext = null
 }) {
     let totalChars = 0;
 
@@ -1012,6 +1013,7 @@ async function defaultGenerateImplementation({
             projectRoot: plan.projectRoot,
             projectName: plan.projectName
         },
+        stageContext,
         relevantFiles: files.map((file) => ({
             relativePath: file.relativePath,
             content: [
@@ -1502,7 +1504,8 @@ async function executePlan({
     reviewImplementation = defaultReviewImplementation,
     compileContext = defaultCompileContext,
     llmChat = chat,
-    onContextCompiled = null
+    onContextCompiled = null,
+    stageContext = null
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1630,7 +1633,8 @@ async function executePlan({
                 compileContext,
                 llmChat,
                 onContextCompiled,
-                onActivity
+                onActivity,
+                stageContext
             })
         );
     } catch (error) {
@@ -1844,7 +1848,8 @@ async function handleImplementationFollowUp({
     reviewImplementation = defaultReviewImplementation,
     compileContext = defaultCompileContext,
     llmChat = chat,
-    onContextCompiled = null
+    onContextCompiled = null,
+    stageContext = null
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1898,7 +1903,8 @@ async function handleImplementationFollowUp({
                 reviewImplementation,
                 compileContext,
                 llmChat,
-                onContextCompiled
+                onContextCompiled,
+                stageContext
             })
         };
     }

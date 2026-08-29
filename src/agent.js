@@ -28,6 +28,12 @@ const {
 const {
     getProjectRoot
 } = require("../electron/project-root");
+const {
+    advanceToNextStage,
+    buildStageContext,
+    getCurrentStage,
+    getProjectStageState
+} = require("../electron/stage-store");
 
 const {
     listProjectDirectory,
@@ -46,6 +52,125 @@ function normalizeText(text) {
         )
         .toLowerCase()
         .trim();
+}
+
+
+const STAGE_ADVANCE_MESSAGES = new Set([
+    "prosseguir",
+    "continue",
+    "continue para a proxima etapa",
+    "inicie a proxima etapa",
+    "pode avancar"
+]);
+
+function isExplicitStageAdvance(message) {
+    const normalized = normalizeText(message)
+        .replace(/[.!]+$/, "");
+
+    return (
+        STAGE_ADVANCE_MESSAGES.has(normalized) &&
+        !/\b(?:nao|nunca|pare|cancel)\b/.test(normalized)
+    );
+}
+
+function wantsCurrentStage(message) {
+    const normalized = normalizeText(message);
+
+    return [
+        "qual e a etapa atual",
+        "etapa atual",
+        "status da etapa",
+        "em qual etapa"
+    ].some((term) => normalized.includes(term));
+}
+
+function safeBuildStageContext(projectRoot) {
+    try {
+        return buildStageContext(projectRoot);
+    } catch {
+        return null;
+    }
+}
+
+function handleStageIntent(message, projectRoot, onActivity) {
+    if (wantsCurrentStage(message)) {
+        const current = getCurrentStage(projectRoot);
+
+        if (!current) {
+            return {
+                handled: true,
+                response:
+                    "Nenhum plano de etapas configurado para o projeto atual."
+            };
+        }
+
+        return {
+            handled: true,
+            response: [
+                "ETAPA ATUAL",
+                "",
+                `${current.number} — ${current.title}`,
+                "",
+                `Status: ${current.status}`,
+                "",
+                current.objective
+            ].join("\n")
+        };
+    }
+
+    if (!isExplicitStageAdvance(message)) {
+        return { handled: false, response: null };
+    }
+
+    const state = getProjectStageState(projectRoot);
+
+    if (!state) {
+        return {
+            handled: true,
+            response:
+                "Nenhum plano de etapas configurado para o projeto atual."
+        };
+    }
+
+    try {
+        const next = advanceToNextStage(projectRoot);
+
+        if (typeof onActivity === "function") {
+            try {
+                onActivity({
+                    agent: "StageManager",
+                    message:
+                        `Etapa ${next.number} iniciada após autorização explícita.`,
+                    data: {
+                        stageId: next.id,
+                        status: next.status
+                    },
+                    createdAt: new Date().toISOString()
+                });
+            } catch {
+                // O painel não pode invalidar uma transição persistida.
+            }
+        }
+
+        return {
+            handled: true,
+            response: [
+                "PRÓXIMA ETAPA INICIADA",
+                "",
+                `${next.number} — ${next.title}`,
+                "",
+                `Status: ${next.status}`,
+                "",
+                next.objective
+            ].join("\n")
+        };
+    } catch (error) {
+        return {
+            handled: true,
+            response:
+                `Não foi possível avançar a etapa: ${error.message}`
+        };
+    }
 }
 
 
@@ -798,7 +923,11 @@ async function processMessage(
             llmChat:
                 options.llmChat,
             onContextCompiled:
-                options.onContextCompiled
+                options.onContextCompiled,
+            stageContext:
+                options.stageContext !== undefined
+                    ? options.stageContext
+                    : safeBuildStageContext(projectRoot)
         });
 
     if (implementationFollowUp.handled) {
@@ -807,6 +936,17 @@ async function processMessage(
         );
 
         return implementationFollowUp.response;
+    }
+
+    const stageIntent = handleStageIntent(
+        normalizedMessage,
+        projectRoot,
+        options.onActivity
+    );
+
+    if (stageIntent.handled) {
+        console.log("Orquestrador > StageManager");
+        return stageIntent.response;
     }
 
     if (
@@ -859,6 +999,10 @@ async function processMessage(
             contextSnapshot.recentFiles,
         recentToolResults:
             contextSnapshot.recentToolResults,
+        stageContext:
+            options.stageContext !== undefined
+                ? options.stageContext
+                : safeBuildStageContext(projectRoot),
         fixedRules: [
             "Se precisar de arquivo não fornecido, informe qual precisa ser analisado.",
             "Não afirme que executou comandos ou leu conteúdo ausente.",
