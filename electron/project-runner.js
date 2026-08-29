@@ -7,13 +7,20 @@ const {
 } = require("./project-root");
 
 const DEFAULT_TIMEOUT_MS = 5000;
+const MAX_TIMEOUT_MS = 90 * 1000;
 
 const MAX_STDOUT_BYTES = 64 * 1024;
 const MAX_STDERR_BYTES = 64 * 1024;
 
 const ALLOWED_COMMANDS = {
     node: [
-        ["--version"]
+        ["--version"],
+        ["--test"]
+    ],
+    php: [],
+    python3: [],
+    git: [
+        ["status", "--porcelain=v1", "--untracked-files=all"]
     ]
 };
 
@@ -100,20 +107,66 @@ function validateArgs(
         return normalizedArgs;
     }
 
+    const isSafeProjectFile = (
+        relativePath,
+        extensions
+    ) => (
+        relativePath &&
+        !relativePath.startsWith("-") &&
+        extensions.includes(
+            path.extname(relativePath).toLowerCase()
+        ) &&
+        isPathInsideProject(relativePath)
+    );
+
+    const scriptExtensions = [
+        ".js", ".cjs", ".mjs"
+    ];
     const isSafeNodeSyntaxCheck =
         executable === "node" &&
         normalizedArgs.length === 2 &&
         normalizedArgs[0] === "--check" &&
-        [".js", ".cjs", ".mjs"].includes(
-            path.extname(
-                normalizedArgs[1]
-            ).toLowerCase()
-        ) &&
-        isPathInsideProject(
-            normalizedArgs[1]
+        isSafeProjectFile(
+            normalizedArgs[1],
+            scriptExtensions
         );
 
-    if (!isSafeNodeSyntaxCheck) {
+    const isSafeNodeTest =
+        executable === "node" &&
+        normalizedArgs.length >= 2 &&
+        normalizedArgs[0] === "--test" &&
+        normalizedArgs.slice(1).every((argument) =>
+            isSafeProjectFile(
+                argument,
+                scriptExtensions
+            )
+        );
+
+    const isSafePhpSyntaxCheck =
+        executable === "php" &&
+        normalizedArgs.length === 2 &&
+        normalizedArgs[0] === "-l" &&
+        isSafeProjectFile(
+            normalizedArgs[1],
+            [".php"]
+        );
+
+    const isSafePythonSyntaxCheck =
+        executable === "python3" &&
+        normalizedArgs.length === 3 &&
+        normalizedArgs[0] === "-m" &&
+        normalizedArgs[1] === "ast" &&
+        isSafeProjectFile(
+            normalizedArgs[2],
+            [".py"]
+        );
+
+    if (
+        !isSafeNodeSyntaxCheck &&
+        !isSafeNodeTest &&
+        !isSafePhpSyntaxCheck &&
+        !isSafePythonSyntaxCheck
+    ) {
         throw new Error(
             `Argumentos não permitidos para ${executable}.`
         );
@@ -191,13 +244,17 @@ async function runProjectCommand(
             args
         );
 
-    const timeoutMs =
+    const requestedTimeoutMs =
         Number.isInteger(
             options.timeoutMs
         ) &&
         options.timeoutMs > 0
             ? options.timeoutMs
             : DEFAULT_TIMEOUT_MS;
+    const timeoutMs = Math.min(
+        requestedTimeoutMs,
+        MAX_TIMEOUT_MS
+    );
 
     return new Promise(
         (resolve, reject) => {

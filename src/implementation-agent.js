@@ -23,10 +23,6 @@ const {
 } = require("../electron/project-files");
 
 const {
-    runProjectCommand
-} = require("../electron/project-runner");
-
-const {
     getImplementationPlan,
     saveImplementationPlan
 } = require("../electron/context-store");
@@ -34,6 +30,11 @@ const {
 const {
     applyFileTransaction
 } = require("./implementation/file-transaction");
+
+const {
+    isSuccessfulTestReport,
+    runTestAgent
+} = require("./test-agent");
 
 
 const MAX_PLAN_FILES = 5;
@@ -1311,36 +1312,6 @@ function extractChangedGitPaths(status) {
 }
 
 
-async function runPlannedTests(changes) {
-    const results = [];
-
-    for (const change of changes) {
-        if (![
-            ".js", ".cjs", ".mjs"
-        ].includes(path.extname(change.relativePath).toLowerCase())) {
-            continue;
-        }
-
-        const result = await runProjectCommand(
-            "node",
-            ["--check", change.relativePath],
-            { timeoutMs: 5000 }
-        );
-
-        results.push({
-            command: `node --check ${change.relativePath}`,
-            success:
-                result.exitCode === 0 &&
-                !result.timedOut,
-            exitCode: result.exitCode,
-            stderr: result.stderr.trim()
-        });
-    }
-
-    return results;
-}
-
-
 function buildExecutionReport({
     plan,
     changes,
@@ -1371,11 +1342,16 @@ function buildExecutionReport({
             : ["- Nenhuma."]),
         "",
         "Testes:",
-        ...(tests.length > 0
-            ? tests.map((test) =>
-                `- ${test.command}: ${test.success ? "passou" : "falhou"}.`
+        ...(tests.results.length > 0
+            ? tests.results.map((test) =>
+                `- ${test.command || test.name}: ${test.status}.`
             )
             : ["- Nenhum teste permitido aplicável foi identificado."]),
+        ...(tests.sideEffects.length > 0
+            ? [
+                `- Efeitos colaterais Git detectados: ${tests.sideEffects.join(", ")}.`
+            ]
+            : []),
         "",
         "Diff:",
         gitAfter.available
@@ -1408,7 +1384,11 @@ function failExecution({
     plan,
     reason,
     changes = [],
-    tests = [],
+    tests = {
+        status: "not_run",
+        results: [],
+        sideEffects: []
+    },
     gitAfter
 }) {
     const failedPlan = {
@@ -1507,7 +1487,11 @@ async function executePlan({
         return buildExecutionReport({
             plan: updatedPlan,
             changes: [],
-            tests: [],
+            tests: {
+                status: "not_run",
+                results: [],
+                sideEffects: []
+            },
             gitAfter: gitBefore,
             success: false,
             reason:
@@ -1573,7 +1557,11 @@ async function executePlan({
         return buildExecutionReport({
             plan: updatedPlan,
             changes: [],
-            tests: [],
+            tests: {
+                status: "not_run",
+                results: [],
+                sideEffects: []
+            },
             gitAfter: gitBefore,
             success: false,
             reason:
@@ -1668,7 +1656,9 @@ async function executePlan({
     let tests;
 
     try {
-        tests = await runPlannedTests(writes);
+        tests = await runTestAgent({
+            changes: writes
+        });
     } catch (error) {
         const gitAfterFailure = await inspectGit(
             projectRoot,
@@ -1704,12 +1694,12 @@ async function executePlan({
                 ).includes(file)
         )
         : [];
-    const failedTests = tests.filter(
-        (test) => !test.success
+    const failedTests = tests.results.filter(
+        (test) => test.status !== "passed"
     );
     const success =
         unexpectedFiles.length === 0 &&
-        failedTests.length === 0;
+        isSuccessfulTestReport(tests);
 
     updatedPlan = {
         ...updatedPlan,
@@ -1717,7 +1707,7 @@ async function executePlan({
         updatedAt: new Date().toISOString(),
         result: success
             ? "Alterações aplicadas e validadas."
-            : `Validação falhou. Arquivos inesperados: ${unexpectedFiles.join(", ") || "nenhum"}; testes com falha: ${failedTests.map((test) => test.command).join(", ") || "nenhum"}.`
+            : `Validação falhou. Arquivos inesperados: ${unexpectedFiles.join(", ") || "nenhum"}; validações não aprovadas: ${failedTests.map((test) => `${test.command || test.name} (${test.status})`).join(", ") || "nenhuma"}; efeitos colaterais de testes: ${tests.sideEffects.join(", ") || "nenhum"}.`
     };
     saveImplementationPlan(projectRoot, updatedPlan);
 
