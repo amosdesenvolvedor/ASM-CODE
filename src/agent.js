@@ -7,6 +7,11 @@ const {
     compileContext:
         defaultCompileContext
 } = require("./context/context-compiler");
+const {
+    callLlm,
+    createLlmRequest,
+    finishLlmRequest
+} = require("./llm/llm-call-controller");
 
 const {
     analyzeProject
@@ -84,6 +89,33 @@ function wantsCurrentStage(message) {
     ].some((term) => normalized.includes(term));
 }
 
+function wantsNextStage(message) {
+    const normalized = normalizeText(message)
+        .replace(/[?!.,]+$/, "");
+    return normalized === "qual e a proxima etapa" ||
+        normalized === "qual a proxima etapa" ||
+        normalized === "mostre a proxima etapa";
+}
+
+function wantsCompletedStages(message) {
+    const normalized = normalizeText(message);
+    return normalized.includes("o que ja foi concluido") ||
+        normalized.includes("etapas concluidas");
+}
+
+function wantsStageReadiness(message) {
+    const normalized = normalizeText(message)
+        .replace(/[?!.,]+$/, "");
+    return normalized === "podemos prosseguir" ||
+        normalized === "posso prosseguir";
+}
+
+function isNegativeStageAdvance(message) {
+    const normalized = normalizeText(message);
+    return /\b(?:nao|nunca)\b/.test(normalized) &&
+        /\b(?:prosseguir|avancar|continue)\b/.test(normalized);
+}
+
 function safeBuildStageContext(projectRoot) {
     try {
         return buildStageContext(projectRoot);
@@ -115,6 +147,78 @@ function handleStageIntent(message, projectRoot, onActivity) {
                 "",
                 current.objective
             ].join("\n")
+        };
+    }
+
+    if (isNegativeStageAdvance(message)) {
+        return {
+            handled: true,
+            response: "Etapa mantida. Nenhum avanço foi realizado."
+        };
+    }
+
+    if (
+        wantsNextStage(message) ||
+        wantsCompletedStages(message) ||
+        wantsStageReadiness(message)
+    ) {
+        const state = getProjectStageState(projectRoot);
+
+        if (!state) {
+            return {
+                handled: true,
+                response:
+                    "Nenhum plano de etapas configurado para o projeto atual."
+            };
+        }
+
+        const currentIndex = state.stages.findIndex((stage) =>
+            stage.id === state.currentStageId
+        );
+        const next = state.stages[currentIndex + 1] || null;
+
+        if (wantsCompletedStages(message)) {
+            const completed = state.stages.filter((stage) =>
+                stage.status === "completed"
+            );
+            return {
+                handled: true,
+                response: completed.length > 0
+                    ? [
+                        "ETAPAS CONCLUÍDAS",
+                        "",
+                        ...completed.map((stage) =>
+                            `${stage.number} — ${stage.title}`
+                        )
+                    ].join("\n")
+                    : "Nenhuma etapa foi concluída até o momento."
+            };
+        }
+
+        if (wantsStageReadiness(message)) {
+            const current = state.stages[currentIndex];
+            return {
+                handled: true,
+                response: current.status === "completed" && next &&
+                    next.status === "ready"
+                    ? `Sim. A etapa ${next.number} — ${next.title} está pronta e aguarda autorização explícita.`
+                    : "Ainda não é possível prosseguir: a etapa atual precisa estar concluída e a próxima precisa estar pronta."
+            };
+        }
+
+        return {
+            handled: true,
+            response: next
+                ? [
+                    "PRÓXIMA ETAPA",
+                    "",
+                    `${next.number} — ${next.title}`,
+                    "",
+                    `Status: ${next.status}`,
+                    "",
+                    next.objective
+                ].join("\n")
+                : "Não existe próxima etapa configurada."
         };
     }
 
@@ -827,7 +931,7 @@ async function runDeterministicAction(
 }
 
 
-async function processMessage(
+async function processMessageCore(
     userMessage,
     history = [],
     options = {}
@@ -922,6 +1026,8 @@ async function processMessage(
                 options.compileContext,
             llmChat:
                 options.llmChat,
+            llmRequest:
+                options.llmRequest,
             onContextCompiled:
                 options.onContextCompiled,
             stageContext:
@@ -1031,7 +1137,28 @@ async function processMessage(
 
     const llmChat = options.llmChat || chat;
 
-    return await llmChat(compiled.messages);
+    return await callLlm({
+        request: options.llmRequest,
+        reason: "conversation_fallback",
+        agent: "GeneralAgent",
+        messages: compiled.messages,
+        estimatedInputTokens: compiled.metadata.estimatedTokens,
+        invoke: llmChat
+    });
+}
+
+async function processMessage(userMessage, history = [], options = {}) {
+    const request = createLlmRequest("conversational");
+
+    try {
+        return await processMessageCore(
+            userMessage,
+            history,
+            { ...options, llmRequest: request }
+        );
+    } finally {
+        finishLlmRequest(request);
+    }
 }
 
 

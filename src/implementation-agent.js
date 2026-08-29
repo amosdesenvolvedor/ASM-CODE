@@ -11,6 +11,12 @@ const {
     compileContext:
         defaultCompileContext
 } = require("./context/context-compiler");
+const {
+    callLlm,
+    createLlmRequest,
+    finishLlmRequest,
+    setLlmRequestPolicy
+} = require("./llm/llm-call-controller");
 
 const {
     getProjectRoot
@@ -989,7 +995,8 @@ async function defaultGenerateImplementation({
     llmChat = chat,
     onContextCompiled = null,
     onActivity = null,
-    stageContext = null
+    stageContext = null,
+    llmRequest = null
 }) {
     let totalChars = 0;
 
@@ -1047,9 +1054,28 @@ async function defaultGenerateImplementation({
         compiled.metadata
     );
 
-    const response = await llmChat(
-        compiled.messages
-    );
+    const request = llmRequest ||
+        createLlmRequest("implementation_generation");
+
+    if (llmRequest) {
+        setLlmRequestPolicy(request, "implementation_generation");
+    }
+    let response;
+
+    try {
+        response = await callLlm({
+            request,
+            reason: "implementation_generation",
+            agent: "ImplementationAgent",
+            messages: compiled.messages,
+            estimatedInputTokens: compiled.metadata.estimatedTokens,
+            invoke: llmChat
+        });
+    } finally {
+        if (!llmRequest) {
+            finishLlmRequest(request);
+        }
+    }
 
     return parseGeneratedChanges(response);
 }
@@ -1506,7 +1532,8 @@ async function executePlan({
     compileContext = defaultCompileContext,
     llmChat = chat,
     onContextCompiled = null,
-    stageContext = null
+    stageContext = null,
+    llmRequest = null
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1635,7 +1662,8 @@ async function executePlan({
                 llmChat,
                 onContextCompiled,
                 onActivity,
-                stageContext
+                stageContext,
+                llmRequest
             })
         );
     } catch (error) {
@@ -1850,7 +1878,8 @@ async function handleImplementationFollowUp({
     compileContext = defaultCompileContext,
     llmChat = chat,
     onContextCompiled = null,
-    stageContext = null
+    stageContext = null,
+    llmRequest = null
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1905,12 +1934,21 @@ async function handleImplementationFollowUp({
                 compileContext,
                 llmChat,
                 onContextCompiled,
-                stageContext
+                stageContext,
+                llmRequest
             })
         };
     }
 
-    return { handled: false, response: null };
+    return {
+        handled: true,
+        response: [
+            "PLANO AGUARDANDO DECISÃO",
+            "",
+            "A mensagem não foi reconhecida como aprovação, cancelamento ou revisão explícita.",
+            "Nenhuma geração foi iniciada e nenhum arquivo foi alterado."
+        ].join("\n")
+    };
 }
 
 
