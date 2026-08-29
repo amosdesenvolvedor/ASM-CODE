@@ -35,6 +35,10 @@ const {
     isSuccessfulTestReport,
     runTestAgent
 } = require("./test-agent");
+const {
+    reviewImplementation:
+        defaultReviewImplementation
+} = require("./diff-review-agent");
 
 
 const MAX_PLAN_FILES = 5;
@@ -1316,16 +1320,38 @@ function buildExecutionReport({
     plan,
     changes,
     tests,
+    review = null,
     gitAfter,
     success,
     reason = null
 }) {
+    const passedTests = tests.results.filter(
+        (test) => test.status === "passed"
+    );
+    const failedTests = tests.results.filter(
+        (test) => [
+            "failed", "timeout", "error"
+        ].includes(test.status)
+    );
+    const incompleteTests = tests.results.filter(
+        (test) => [
+            "unsafe", "unavailable", "not_run"
+        ].includes(test.status)
+    );
+
     return [
         success
             ? "IMPLEMENTAÇÃO CONCLUÍDA"
-            : "IMPLEMENTAÇÃO INTERROMPIDA",
+            : review && review.status === "attention_required"
+                ? "IMPLEMENTAÇÃO REQUER ATENÇÃO"
+                : review && review.status === "failed"
+                    ? "IMPLEMENTAÇÃO NÃO CORRESPONDE AO PLANO APROVADO"
+                    : "IMPLEMENTAÇÃO INTERROMPIDA",
         "",
         `Projeto: ${plan.projectName}`,
+        "",
+        "Plano aprovado:",
+        `- ${plan.objective}`,
         "",
         "Arquivos alterados:",
         ...(changes.length > 0
@@ -1341,19 +1367,47 @@ function buildExecutionReport({
             )
             : ["- Nenhuma."]),
         "",
-        "Testes:",
-        ...(tests.results.length > 0
-            ? tests.results.map((test) =>
+        "TESTES",
+        "Passaram:",
+        ...(passedTests.length > 0
+            ? passedTests.map((test) =>
+                `- ${test.command || test.name}.`
+            )
+            : ["- Nenhum."]),
+        "Falharam:",
+        ...(failedTests.length > 0
+            ? failedTests.map((test) =>
                 `- ${test.command || test.name}: ${test.status}.`
             )
-            : ["- Nenhum teste permitido aplicável foi identificado."]),
+            : ["- Nenhum."]),
+        "Não executados/incompletos:",
+        ...(incompleteTests.length > 0
+            ? incompleteTests.map((test) =>
+                `- ${test.command || test.name}: ${test.status}.`
+            )
+            : ["- Nenhum."]),
         ...(tests.sideEffects.length > 0
             ? [
                 `- Efeitos colaterais Git detectados: ${tests.sideEffects.join(", ")}.`
             ]
             : []),
         "",
-        "Diff:",
+        "REVISÃO DO DIFF",
+        review
+            ? `Escopo: ${review.scopeCompliance === "passed" ? "Conforme" : review.scopeCompliance === "failed" ? "Não conforme" : "Revisão incompleta"}.`
+            : "Escopo: revisão não concluída.",
+        ...(review && review.files.length > 0
+            ? review.files.map((file) =>
+                `- ${file.path}: ${file.classification}.`
+            )
+            : ["- Nenhum arquivo classificado."]),
+        ...(review && review.findings.length > 0
+            ? review.findings.map((finding) =>
+                `- Risco ${finding.severity}: ${finding.code}${finding.file ? ` em ${finding.file}` : ""}.`
+            )
+            : ["- Nenhum risco determinístico encontrado."]),
+        "",
+        "Git:",
         gitAfter.available
             ? [
                 `- Arquivos no status Git: ${extractChangedGitPaths(gitAfter.status).join(", ") || "nenhum"}.`,
@@ -1418,7 +1472,8 @@ async function executePlan({
     plan,
     onActivity,
     generateImplementation,
-    transactionFailureAfter = null
+    transactionFailureAfter = null,
+    reviewImplementation = defaultReviewImplementation
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1678,27 +1733,40 @@ async function executePlan({
     emitActivity(
         onActivity,
         "DiffReviewAgent",
-        "Revisando git status e diff."
+        "Revisando implementação contra o plano aprovado."
     );
 
     const gitAfter = await inspectGit(
         projectRoot,
         updatedPlan.files
     );
-    const unexpectedFiles = gitAfter.available
-        ? extractChangedGitPaths(gitAfter.status).filter(
-            (file) =>
-                !updatedPlan.files.includes(file) &&
-                !extractChangedGitPaths(
-                    updatedPlan.gitBaseline.status
-                ).includes(file)
-        )
-        : [];
-    const failedTests = tests.results.filter(
-        (test) => test.status !== "passed"
-    );
-    const success =
-        unexpectedFiles.length === 0 &&
+    let review;
+
+    try {
+        review = await reviewImplementation({
+            plan: updatedPlan,
+            testReport: tests,
+            onActivity
+        });
+    } catch (error) {
+        review = {
+            status: "error",
+            scopeCompliance: "error",
+            testStatus: tests.status,
+            summary: null,
+            files: [],
+            findings: [{
+                code: "DIFF_REVIEW_ERROR",
+                severity: "critical",
+                file: null,
+                message: error.message
+            }],
+            incomplete: true,
+            durationMs: 0
+        };
+    }
+
+    const success = review.status === "passed" &&
         isSuccessfulTestReport(tests);
 
     updatedPlan = {
@@ -1707,7 +1775,11 @@ async function executePlan({
         updatedAt: new Date().toISOString(),
         result: success
             ? "Alterações aplicadas e validadas."
-            : `Validação falhou. Arquivos inesperados: ${unexpectedFiles.join(", ") || "nenhum"}; validações não aprovadas: ${failedTests.map((test) => `${test.command || test.name} (${test.status})`).join(", ") || "nenhuma"}; efeitos colaterais de testes: ${tests.sideEffects.join(", ") || "nenhum"}.`
+            : review.status === "attention_required"
+                ? "Implementação aplicada, mas testes ou revisão requerem atenção."
+                : review.status === "error"
+                    ? "Implementação aplicada, mas a revisão do diff não pôde ser concluída."
+                    : "Implementação não corresponde integralmente ao plano aprovado."
     };
     saveImplementationPlan(projectRoot, updatedPlan);
 
@@ -1723,6 +1795,7 @@ async function executePlan({
         plan: updatedPlan,
         changes: writes,
         tests,
+        review,
         gitAfter,
         success,
         reason: updatedPlan.result
@@ -1734,7 +1807,8 @@ async function handleImplementationFollowUp({
     message,
     onActivity = null,
     generateImplementation = null,
-    transactionFailureAfter = null
+    transactionFailureAfter = null,
+    reviewImplementation = defaultReviewImplementation
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1784,7 +1858,8 @@ async function handleImplementationFollowUp({
                 plan,
                 onActivity,
                 generateImplementation,
-                transactionFailureAfter
+                transactionFailureAfter,
+                reviewImplementation
             })
         };
     }

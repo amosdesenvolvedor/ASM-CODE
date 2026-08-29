@@ -883,7 +883,9 @@ async function processMessage(
             generateImplementation:
                 options.generateImplementation,
             transactionFailureAfter:
-                options.transactionFailureAfter
+                options.transactionFailureAfter,
+            reviewImplementation:
+                options.reviewImplementation
         });
 
     if (implementationFollowUp.handled) {
