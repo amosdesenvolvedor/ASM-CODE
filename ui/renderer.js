@@ -502,7 +502,7 @@ document.addEventListener("DOMContentLoaded", async () => {
             message.role === "assistant"
         ) {
             role.textContent =
-                "IA Local DEV";
+                "AASM CODE";
         } else {
             role.textContent =
                 message.role ||

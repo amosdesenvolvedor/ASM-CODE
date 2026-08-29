@@ -6,7 +6,7 @@ const {
 contextBridge.exposeInMainWorld(
     "iaLocal",
     {
-        appName: "IA Local DEV",
+        appName: "AASM CODE",
         version: "0.1.0",
 
         ping: async () => {
