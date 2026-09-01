@@ -11,7 +11,8 @@ const {
 } = require("../electron/project-files");
 const {
     inspectGitStatus,
-    readFileDiff
+    readFileDiff,
+    resolveGitStatus
 } = require("./diff-review/git-inspector");
 
 const MAX_REVIEW_FILES = 100;
@@ -192,7 +193,8 @@ function testReviewStatus(testReport) {
 async function reviewImplementation({
     plan,
     testReport,
-    onActivity = null
+    onActivity = null,
+    gitSnapshotProvider = null
 } = {}) {
     const startedAt = Date.now();
     const projectRoot = getProjectRoot();
@@ -246,7 +248,24 @@ async function reviewImplementation({
         "Comparando plano aprovado com alterações reais."
     );
 
-    const git = await inspectGitStatus(projectRoot);
+    let providedSnapshot = null;
+
+    if (typeof gitSnapshotProvider === "function") {
+        try {
+            providedSnapshot =
+                await gitSnapshotProvider();
+        } catch {
+            providedSnapshot = null;
+        }
+    }
+
+    const git = providedSnapshot
+        ? await resolveGitStatus({
+            projectRoot,
+            snapshot: providedSnapshot.snapshot,
+            scope: providedSnapshot.scope
+        })
+        : await inspectGitStatus(projectRoot);
 
     if (!git.available) {
         return {

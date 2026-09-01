@@ -2,6 +2,16 @@ const { spawn } = require("child_process");
 
 const MAX_GIT_CAPTURE_BYTES = 768 * 1024;
 const GIT_TIMEOUT_MS = 10 * 1000;
+const REQUEST_GIT_SNAPSHOT_KIND =
+    "aasm-request-git-snapshot-v1";
+
+const snapshotMetrics = {
+    captured: 0,
+    hits: 0,
+    misses: 0,
+    invalidated: 0,
+    fallbacks: 0
+};
 
 function runReadOnlyGit(args, projectRoot) {
     return new Promise((resolve) => {
@@ -184,6 +194,129 @@ async function inspectGitStatus(projectRoot) {
     }
 }
 
+function createRequestGitSnapshotScope(projectRoot) {
+    return {
+        projectRoot,
+        epoch: 0
+    };
+}
+
+function invalidateRequestGitSnapshotScope(scope) {
+    if (scope && Number.isInteger(scope.epoch)) {
+        scope.epoch += 1;
+        snapshotMetrics.invalidated += 1;
+    }
+}
+
+function freezeEntries(entries) {
+    return Object.freeze(entries.map((entry) =>
+        Object.freeze({ ...entry })
+    ));
+}
+
+async function captureRequestGitSnapshot(
+    projectRoot,
+    scope
+) {
+    const git = await inspectGitStatus(projectRoot);
+
+    if (
+        !git.available ||
+        !scope ||
+        scope.projectRoot !== projectRoot ||
+        !Number.isInteger(scope.epoch)
+    ) {
+        return { snapshot: null, git };
+    }
+
+    const snapshot = Object.freeze({
+        kind: REQUEST_GIT_SNAPSHOT_KIND,
+        projectRoot,
+        scope,
+        epoch: scope.epoch,
+        entries: freezeEntries(git.entries),
+        truncated: git.truncated === true,
+        capturedAt: new Date().toISOString()
+    });
+    snapshotMetrics.captured += 1;
+
+    return { snapshot, git };
+}
+
+function isUsableRequestGitSnapshot(
+    snapshot,
+    projectRoot,
+    scope
+) {
+    try {
+        return Boolean(
+            snapshot &&
+            Object.isFrozen(snapshot) &&
+            snapshot.kind === REQUEST_GIT_SNAPSHOT_KIND &&
+            snapshot.projectRoot === projectRoot &&
+            snapshot.scope === scope &&
+            scope &&
+            scope.projectRoot === projectRoot &&
+            Number.isInteger(scope.epoch) &&
+            snapshot.epoch === scope.epoch &&
+            Array.isArray(snapshot.entries) &&
+            Object.isFrozen(snapshot.entries) &&
+            snapshot.entries.every((entry) =>
+                entry &&
+                Object.isFrozen(entry) &&
+                typeof entry.path === "string" &&
+                typeof entry.indexStatus === "string" &&
+                typeof entry.worktreeStatus === "string" &&
+                typeof entry.rawStatus === "string"
+            )
+        );
+    } catch {
+        return false;
+    }
+}
+
+async function resolveGitStatus({
+    projectRoot,
+    snapshot = null,
+    scope = null
+}) {
+    if (isUsableRequestGitSnapshot(
+        snapshot,
+        projectRoot,
+        scope
+    )) {
+        snapshotMetrics.hits += 1;
+        return {
+            available: true,
+            entries: snapshot.entries,
+            truncated: snapshot.truncated,
+            error: null,
+            snapshotHit: true
+        };
+    }
+
+    snapshotMetrics.misses += 1;
+
+    if (snapshot !== null || scope !== null) {
+        snapshotMetrics.fallbacks += 1;
+    }
+
+    return {
+        ...await inspectGitStatus(projectRoot),
+        snapshotHit: false
+    };
+}
+
+function getRequestGitSnapshotMetrics() {
+    return { ...snapshotMetrics };
+}
+
+function resetRequestGitSnapshotMetricsForTests() {
+    for (const key of Object.keys(snapshotMetrics)) {
+        snapshotMetrics[key] = 0;
+    }
+}
+
 async function readFileDiff(projectRoot, relativePath) {
     const result = await runReadOnlyGit(
         [
@@ -208,7 +341,13 @@ async function readFileDiff(projectRoot, relativePath) {
 }
 
 module.exports = {
+    captureRequestGitSnapshot,
+    createRequestGitSnapshotScope,
+    getRequestGitSnapshotMetrics,
     inspectGitStatus,
+    invalidateRequestGitSnapshotScope,
     parsePorcelainV1Z,
-    readFileDiff
+    readFileDiff,
+    resetRequestGitSnapshotMetricsForTests,
+    resolveGitStatus
 };

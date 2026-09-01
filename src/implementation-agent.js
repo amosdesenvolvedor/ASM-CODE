@@ -59,6 +59,10 @@ const {
     reviewImplementation:
         defaultReviewImplementation
 } = require("./diff-review-agent");
+const {
+    captureRequestGitSnapshot,
+    createRequestGitSnapshotScope
+} = require("./diff-review/git-inspector");
 
 
 const MAX_PLAN_FILES = 5;
@@ -576,6 +580,60 @@ async function inspectGit(projectRoot, files) {
         diffStat: diffStat.stdout.trim(),
         diffHash: hashContent(diff.stdout || ""),
         error: null
+    };
+}
+
+function formatSnapshotStatus(entries) {
+    return entries.map((entry) => {
+        const pathValue = entry.originalPath
+            ? `${entry.originalPath} -> ${entry.path}`
+            : entry.path;
+
+        return `${entry.rawStatus} ${pathValue}`;
+    }).join("\n");
+}
+
+async function inspectGitAfterTests(projectRoot, scope) {
+    const diffStat = await runGit(
+        ["diff", "--stat", "--no-ext-diff"],
+        projectRoot
+    );
+    const captured = await captureRequestGitSnapshot(
+        projectRoot,
+        scope
+    );
+
+    if (!captured.git.available) {
+        return {
+            gitAfter: {
+                available: false,
+                status: "",
+                plannedStatus: "",
+                diffStat: "",
+                diffHash: null,
+                error: captured.git.error
+            },
+            snapshot: null
+        };
+    }
+
+    return {
+        gitAfter: {
+            available: true,
+            status: formatSnapshotStatus(
+                captured.git.entries
+            ),
+            changedPaths: captured.git.entries.map(
+                (entry) => entry.path
+            ),
+            plannedStatus: "",
+            diffStat: diffStat.available
+                ? diffStat.stdout.trim()
+                : "",
+            diffHash: null,
+            error: null
+        },
+        snapshot: captured.snapshot
     };
 }
 
@@ -1505,7 +1563,10 @@ function buildExecutionReport({
         "Git:",
         gitAfter.available
             ? [
-                `- Arquivos no status Git: ${extractChangedGitPaths(gitAfter.status).join(", ") || "nenhum"}.`,
+                `- Arquivos no status Git: ${(
+                    gitAfter.changedPaths ||
+                    extractChangedGitPaths(gitAfter.status)
+                ).join(", ") || "nenhum"}.`,
                 `- Estatística: ${gitAfter.diffStat || "sem diferenças rastreadas"}.`
             ].join("\n")
             : "- Revisão Git indisponível; a validação foi limitada aos hashes e caminhos autorizados.",
@@ -1862,10 +1923,9 @@ async function executePlan({
         "Revisando implementação contra o plano aprovado."
     );
 
-    const gitAfter = await inspectGit(
-        projectRoot,
-        updatedPlan.files
-    );
+    const gitSnapshotScope =
+        createRequestGitSnapshotScope(projectRoot);
+    let postTestGit = null;
     let review;
 
     try {
@@ -1875,7 +1935,18 @@ async function executePlan({
             () => reviewImplementation({
                 plan: updatedPlan,
                 testReport: tests,
-                onActivity
+                onActivity,
+                gitSnapshotProvider: async () => {
+                    postTestGit = await inspectGitAfterTests(
+                        projectRoot,
+                        gitSnapshotScope
+                    );
+
+                    return {
+                        snapshot: postTestGit.snapshot,
+                        scope: gitSnapshotScope
+                    };
+                }
             })
         );
     } catch (error) {
@@ -1895,6 +1966,15 @@ async function executePlan({
             durationMs: 0
         };
     }
+
+    if (!postTestGit) {
+        postTestGit = await inspectGitAfterTests(
+            projectRoot,
+            gitSnapshotScope
+        );
+    }
+
+    const gitAfter = postTestGit.gitAfter;
 
     const success = review.status === "passed" &&
         isSuccessfulTestReport(tests);
