@@ -60,7 +60,8 @@ async function executeValidation(
                 result.stdoutTruncated ||
                 result.stderrTruncated,
             stdoutTruncated: result.stdoutTruncated,
-            stderrTruncated: result.stderrTruncated
+            stderrTruncated: result.stderrTruncated,
+            timings: result.timings || null
         };
     } catch (error) {
         const unavailable = error &&

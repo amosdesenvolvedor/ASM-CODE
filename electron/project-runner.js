@@ -1,5 +1,6 @@
 const { spawn } = require("child_process");
 const path = require("path");
+const { performance } = require("perf_hooks");
 
 const {
     getProjectRoot,
@@ -258,6 +259,9 @@ async function runProjectCommand(
 
     return new Promise(
         (resolve, reject) => {
+            const setupStartedAt = performance.now();
+            let spawnedAt = null;
+            let outputHandlingMs = 0;
             let stdoutBuffer =
                 Buffer.alloc(0);
 
@@ -303,6 +307,10 @@ async function runProjectCommand(
                     }
                 );
 
+            child.once("spawn", () => {
+                spawnedAt = performance.now();
+            });
+
             const timeout =
                 setTimeout(
                     () => {
@@ -319,6 +327,7 @@ async function runProjectCommand(
             child.stdout.on(
                 "data",
                 (chunk) => {
+                    const outputStartedAt = performance.now();
                     const result =
                         appendLimitedBuffer(
                             stdoutBuffer,
@@ -335,12 +344,15 @@ async function runProjectCommand(
                         stdoutTruncated =
                             true;
                     }
+                    outputHandlingMs +=
+                        performance.now() - outputStartedAt;
                 }
             );
 
             child.stderr.on(
                 "data",
                 (chunk) => {
+                    const outputStartedAt = performance.now();
                     const result =
                         appendLimitedBuffer(
                             stderrBuffer,
@@ -357,6 +369,8 @@ async function runProjectCommand(
                         stderrTruncated =
                             true;
                     }
+                    outputHandlingMs +=
+                        performance.now() - outputStartedAt;
                 }
             );
 
@@ -395,6 +409,13 @@ async function runProjectCommand(
                         timeout
                     );
 
+                    const closedAt = performance.now();
+                    const setupMs =
+                        (spawnedAt || closedAt) - setupStartedAt;
+                    const commandMs = spawnedAt
+                        ? closedAt - spawnedAt
+                        : 0;
+
                     resolve({
                         executable:
                             safeExecutable,
@@ -425,7 +446,13 @@ async function runProjectCommand(
 
                         stdoutTruncated,
 
-                        stderrTruncated
+                        stderrTruncated,
+
+                        timings: {
+                            setupMs,
+                            commandMs,
+                            outputHandlingMs
+                        }
                     });
                 }
             );

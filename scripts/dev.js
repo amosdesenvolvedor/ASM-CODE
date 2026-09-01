@@ -90,6 +90,16 @@ function getServerConfiguration() {
         DEFAULT_START_TIMEOUT_MS
     );
 
+    const parallelSlots = Number(
+        process.env.LLM_PARALLEL_SLOTS || 1
+    );
+    const threads = Number(
+        process.env.LLM_THREADS || 4
+    );
+    const threadsBatch = Number(
+        process.env.LLM_THREADS_BATCH || threads
+    );
+
     if (
         !Number.isInteger(startTimeoutMs) ||
         startTimeoutMs < 1000
@@ -99,12 +109,27 @@ function getServerConfiguration() {
         );
     }
 
+    for (const [name, value] of [
+        ["LLM_PARALLEL_SLOTS", parallelSlots],
+        ["LLM_THREADS", threads],
+        ["LLM_THREADS_BATCH", threadsBatch]
+    ]) {
+        if (!Number.isInteger(value) || value < 1 || value > 64) {
+            throw new Error(
+                `${name} deve ser um inteiro entre 1 e 64.`
+            );
+        }
+    }
+
     return {
         host: llmUrl.hostname,
         port,
         healthUrl:
             `http://${llmUrl.hostname}:${port}/health`,
-        startTimeoutMs
+        startTimeoutMs,
+        parallelSlots,
+        threads,
+        threadsBatch
     };
 }
 
@@ -229,7 +254,13 @@ async function startLlama(configuration) {
             "--host",
             configuration.host,
             "--port",
-            String(configuration.port)
+            String(configuration.port),
+            "--parallel",
+            String(configuration.parallelSlots),
+            "--threads",
+            String(configuration.threads),
+            "--threads-batch",
+            String(configuration.threadsBatch)
         ],
         {
             cwd: path.dirname(serverPath),

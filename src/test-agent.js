@@ -1,6 +1,7 @@
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { performance } = require("perf_hooks");
 
 const {
     runProjectCommand
@@ -133,9 +134,16 @@ async function runTestAgent({
     syntaxTimeoutMs,
     suiteTimeoutMs
 } = {}) {
+    const totalStartedAt = performance.now();
+    const discoveryStartedAt = performance.now();
     const discovered = discoverValidations(changes);
+    const discoveryMs = performance.now() - discoveryStartedAt;
 
     if (discovered.length === 0) {
+        const gitStartedAt = performance.now();
+        const gitBefore = await readGitStatus();
+        const gitStatusMs = performance.now() - gitStartedAt;
+
         return {
             status: "not_run",
             results: [{
@@ -146,12 +154,22 @@ async function runTestAgent({
                 reason: "Nenhuma validação segura foi encontrada."
             }],
             sideEffects: [],
-            gitBefore: await readGitStatus(),
-            gitAfter: null
+            gitBefore,
+            gitAfter: null,
+            performance: {
+                discoveryMs,
+                gitStatusMs,
+                setupMs: 0,
+                commandMs: 0,
+                outputHandlingMs: 0,
+                totalMs: performance.now() - totalStartedAt
+            }
         };
     }
 
+    const gitBeforeStartedAt = performance.now();
     const gitBefore = await readGitStatus();
+    let gitStatusMs = performance.now() - gitBeforeStartedAt;
     const results = [];
 
     for (const validation of discovered) {
@@ -163,7 +181,9 @@ async function runTestAgent({
         );
     }
 
+    const gitAfterStartedAt = performance.now();
     const gitAfter = await readGitStatus();
+    gitStatusMs += performance.now() - gitAfterStartedAt;
     const sideEffects = addedGitEffects(
         gitBefore,
         gitAfter
@@ -191,12 +211,30 @@ async function runTestAgent({
         status = "failed";
     }
 
+    const commandTimings = results.reduce((totals, result) => {
+        if (!result.timings) return totals;
+        totals.setupMs += result.timings.setupMs || 0;
+        totals.commandMs += result.timings.commandMs || 0;
+        totals.outputHandlingMs += result.timings.outputHandlingMs || 0;
+        return totals;
+    }, {
+        setupMs: 0,
+        commandMs: 0,
+        outputHandlingMs: 0
+    });
+
     return {
         status,
         results,
         sideEffects,
         gitBefore,
-        gitAfter
+        gitAfter,
+        performance: {
+            discoveryMs,
+            gitStatusMs,
+            ...commandTimings,
+            totalMs: performance.now() - totalStartedAt
+        }
     };
 }
 
