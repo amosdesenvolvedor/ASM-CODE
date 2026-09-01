@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { performance } = require("perf_hooks");
 
 const MAX_CONTEXT_ENTRIES = 64;
 const MAX_CONTEXT_BYTES = 8 * 1024 * 1024;
@@ -10,7 +11,8 @@ const counters = {
     contextHits: 0,
     contextMisses: 0,
     contextInvalidations: 0,
-    contextEvictions: 0
+    contextEvictions: 0,
+    contextLookupDurationMs: 0
 };
 
 function normalizePath(relativePath) {
@@ -63,17 +65,22 @@ function evictToLimits() {
 }
 
 function getCompiledContext(key) {
+    const startedAt = performance.now();
     const entry = entries.get(key);
 
     if (!entry || Date.now() - entry.cachedAt > CONTEXT_TTL_MS) {
         if (entry) removeEntry(key);
         counters.contextMisses += 1;
+        counters.contextLookupDurationMs +=
+            performance.now() - startedAt;
         return null;
     }
 
     entries.delete(key);
     entries.set(key, entry);
     counters.contextHits += 1;
+    counters.contextLookupDurationMs +=
+        performance.now() - startedAt;
     return clone(entry.value);
 }
 
@@ -134,6 +141,9 @@ function clearContextCache() {
 function getContextCacheStats() {
     return {
         ...counters,
+        contextLookupDurationMs: Number(
+            counters.contextLookupDurationMs.toFixed(3)
+        ),
         entries: entries.size,
         bytes: totalBytes,
         maxEntries: MAX_CONTEXT_ENTRIES,

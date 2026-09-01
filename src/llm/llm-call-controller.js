@@ -1,4 +1,8 @@
 const crypto = require("crypto");
+const { performance } = require("perf_hooks");
+const {
+    addDuration
+} = require("../performance/profiler");
 
 const CALL_POLICIES = Object.freeze({
     deterministic: Object.freeze({ maxLlmCalls: 0 }),
@@ -87,7 +91,8 @@ async function callLlm({
     agent,
     messages,
     estimatedInputTokens = null,
-    invoke
+    invoke,
+    performanceTrace = null
 }) {
     if (!request || request.finished) {
         throw new Error("Contexto de request LLM inválido ou encerrado.");
@@ -120,13 +125,15 @@ async function callLlm({
 
     if (existing) {
         metrics.deduplicatedCalls += 1;
-        const startedAt = Date.now();
+        const startedAt = performance.now();
         try {
             const result = await existing;
+            const durationMs = performance.now() - startedAt;
+            addDuration(performanceTrace, "llm_wait", durationMs);
             recordCall({
                 reason,
                 agent,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 success: true,
                 deduplicated: true,
                 budgetUsed: request.usedLlmCalls,
@@ -135,10 +142,12 @@ async function callLlm({
             });
             return result;
         } catch (error) {
+            const durationMs = performance.now() - startedAt;
+            addDuration(performanceTrace, "llm_wait", durationMs);
             recordCall({
                 reason,
                 agent,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 success: false,
                 deduplicated: true,
                 budgetUsed: request.usedLlmCalls,
@@ -152,14 +161,16 @@ async function callLlm({
     metrics.llmCalls += 1;
     metrics.callsByReason[reason] =
         (metrics.callsByReason[reason] || 0) + 1;
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     const promise = (async () => {
         try {
             const result = await invoke(messages);
+            const durationMs = performance.now() - startedAt;
+            addDuration(performanceTrace, "llm_wait", durationMs);
             recordCall({
                 reason,
                 agent,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 success: true,
                 deduplicated: false,
                 budgetUsed: request.usedLlmCalls,
@@ -169,10 +180,12 @@ async function callLlm({
             return result;
         } catch (error) {
             metrics.failedCalls += 1;
+            const durationMs = performance.now() - startedAt;
+            addDuration(performanceTrace, "llm_wait", durationMs);
             recordCall({
                 reason,
                 agent,
-                durationMs: Date.now() - startedAt,
+                durationMs,
                 success: false,
                 deduplicated: false,
                 budgetUsed: request.usedLlmCalls,

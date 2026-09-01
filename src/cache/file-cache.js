@@ -1,4 +1,5 @@
 const path = require("path");
+const { performance } = require("perf_hooks");
 
 const MAX_ENTRIES = 128;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
@@ -11,7 +12,10 @@ const counters = {
     hits: 0,
     misses: 0,
     invalidations: 0,
-    evictions: 0
+    evictions: 0,
+    cacheLookupDurationMs: 0,
+    realReads: 0,
+    realReadDurationMs: 0
 };
 
 function canonicalRelativePath(relativePath) {
@@ -75,6 +79,7 @@ function getFileRange({
     maxLines,
     fingerprint
 }) {
+    const startedAt = performance.now();
     const key = makeKey(
         projectRoot,
         relativePath,
@@ -93,13 +98,24 @@ function getFileRange({
         }
 
         counters.misses += 1;
+        counters.cacheLookupDurationMs +=
+            performance.now() - startedAt;
         return null;
     }
 
     entries.delete(key);
     entries.set(key, entry);
     counters.hits += 1;
+    counters.cacheLookupDurationMs +=
+        performance.now() - startedAt;
     return clone(entry.value);
+}
+
+function recordRealReadDuration(durationMs) {
+    if (Number.isFinite(durationMs) && durationMs >= 0) {
+        counters.realReads += 1;
+        counters.realReadDurationMs += durationMs;
+    }
 }
 
 function setFileRange({
@@ -178,6 +194,12 @@ function clearAll() {
 function getFileCacheStats() {
     return {
         ...counters,
+        cacheLookupDurationMs: Number(
+            counters.cacheLookupDurationMs.toFixed(3)
+        ),
+        realReadDurationMs: Number(
+            counters.realReadDurationMs.toFixed(3)
+        ),
         entries: entries.size,
         bytes: totalBytes,
         maxEntries: MAX_ENTRIES,
@@ -206,6 +228,7 @@ module.exports = {
     getFileRange,
     invalidatePath,
     invalidateProject,
+    recordRealReadDuration,
     resetFileCacheForTests,
     setFileRange
 };

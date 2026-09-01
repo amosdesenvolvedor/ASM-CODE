@@ -2,11 +2,13 @@ const fs = require("fs");
 const path = require("path");
 const readline = require("readline");
 const crypto = require("crypto");
+const { performance } = require("perf_hooks");
 
 const {
     fingerprintFromStats,
     getFileRange,
     invalidatePath,
+    recordRealReadDuration,
     setFileRange
 } = require("../src/cache/file-cache");
 const {
@@ -554,6 +556,7 @@ async function readProjectFileRange(
         return cached;
     }
 
+    const realReadStartedAt = performance.now();
     const input = fs.createReadStream(realPath, {
         encoding: "utf8"
     });
@@ -602,6 +605,9 @@ async function readProjectFileRange(
         hasMore,
         lines
     };
+    recordRealReadDuration(
+        performance.now() - realReadStartedAt
+    );
 
     setFileRange({
         projectRoot,

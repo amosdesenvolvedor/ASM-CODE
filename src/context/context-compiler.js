@@ -8,6 +8,7 @@ const {
     buildSystemPrompt,
     buildUserPrompt
 } = require("./prompt-builder");
+const { performance } = require("perf_hooks");
 const {
     createContextKey,
     getCompiledContext,
@@ -269,7 +270,7 @@ function minimalFallback(
 }
 
 function compileContextUncached(input = {}) {
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     let agentName = "GeneralAgent";
     let userMessage = "";
     let profile = "generic";
@@ -516,7 +517,9 @@ function compileContextUncached(input = {}) {
                 toolResultsIncluded: includedTools.length,
                 truncated,
                 fallbackUsed: false,
-                compileDurationMs: Date.now() - startedAt,
+                compileDurationMs: Number(
+                    (performance.now() - startedAt).toFixed(3)
+                ),
                 hardLimit: budget.hardLimit,
                 profile,
                 budgetChars: budget.hardLimit,
@@ -532,7 +535,7 @@ function compileContextUncached(input = {}) {
             { profile, hardLimit: budget.hardLimit }
         );
         fallback.metadata.compileDurationMs =
-            Date.now() - startedAt;
+            Number((performance.now() - startedAt).toFixed(3));
         return fallback;
     }
 }

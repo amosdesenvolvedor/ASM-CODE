@@ -11,6 +11,14 @@ const {
     getAgentContextPolicy
 } = require("./context/agent-context-policy");
 const {
+    endSpan,
+    finishRequest,
+    measureAsync,
+    recordContext,
+    startRequest,
+    startSpan
+} = require("./performance/profiler");
+const {
     callLlm,
     createLlmRequest,
     finishLlmRequest
@@ -939,6 +947,14 @@ async function processMessageCore(
     history = [],
     options = {}
 ) {
+    const performanceTrace = options.performanceTrace || null;
+    let routingSpan = startSpan(performanceTrace, "routing");
+    const finishRouting = () => {
+        if (routingSpan !== null) {
+            endSpan(performanceTrace, routingSpan);
+            routingSpan = null;
+        }
+    };
     if (
         typeof userMessage !== "string" ||
         !userMessage.trim()
@@ -970,14 +986,18 @@ async function processMessageCore(
             normalized
         )
     ) {
+        finishRouting();
         console.log(
             "Orquestrador > ProjectAnalysisAgent"
         );
 
-        return await analyzeProject({
-            onActivity:
-                options.onActivity
-        });
+        return await measureAsync(
+            performanceTrace,
+            "project_analysis",
+            () => analyzeProject({
+                onActivity: options.onActivity
+            })
+        );
     }
 
     if (
@@ -987,15 +1007,19 @@ async function processMessageCore(
             hasStrongDebugIntent(normalized)
         )
     ) {
+        finishRouting();
         console.log(
             "Orquestrador > DebugAgent"
         );
 
-        return await diagnose({
-            message: normalizedMessage,
-            onActivity:
-                options.onActivity
-        });
+        return await measureAsync(
+            performanceTrace,
+            "debug",
+            () => diagnose({
+                message: normalizedMessage,
+                onActivity: options.onActivity
+            })
+        );
     }
 
     if (
@@ -1003,19 +1027,27 @@ async function processMessageCore(
             normalized
         )
     ) {
+        finishRouting();
         console.log(
             "Orquestrador > CodeReviewAgent"
         );
 
-        return await reviewCode({
-            message: normalizedMessage,
-            onActivity:
-                options.onActivity
-        });
+        return await measureAsync(
+            performanceTrace,
+            "code_review",
+            () => reviewCode({
+                message: normalizedMessage,
+                onActivity: options.onActivity
+            })
+        );
     }
 
+    finishRouting();
     const implementationFollowUp =
-        await handleImplementationFollowUp({
+        await measureAsync(
+            performanceTrace,
+            "implementation",
+            () => handleImplementationFollowUp({
             message: normalizedMessage,
             onActivity:
                 options.onActivity,
@@ -1031,13 +1063,15 @@ async function processMessageCore(
                 options.llmChat,
             llmRequest:
                 options.llmRequest,
+            performanceTrace,
             onContextCompiled:
                 options.onContextCompiled,
             stageContext:
                 options.stageContext !== undefined
                     ? options.stageContext
                     : safeBuildStageContext(projectRoot)
-        });
+            })
+        );
 
     if (implementationFollowUp.handled) {
         console.log(
@@ -1047,38 +1081,53 @@ async function processMessageCore(
         return implementationFollowUp.response;
     }
 
+    routingSpan = startSpan(performanceTrace, "routing");
+
+    finishRouting();
+    const stageSpan = startSpan(performanceTrace, "stage_lookup");
     const stageIntent = handleStageIntent(
         normalizedMessage,
         projectRoot,
         options.onActivity
     );
+    endSpan(performanceTrace, stageSpan);
 
     if (stageIntent.handled) {
         console.log("Orquestrador > StageManager");
         return stageIntent.response;
     }
 
+    routingSpan = startSpan(performanceTrace, "routing");
+
     if (
         wantsImplementation(
             normalized
         )
     ) {
+        finishRouting();
         console.log(
             "Orquestrador > ImplementationAgent"
         );
 
-        return await planImplementation({
-            message: normalizedMessage,
-            onActivity:
-                options.onActivity
-        });
+        return await measureAsync(
+            performanceTrace,
+            "implementation_planning",
+            () => planImplementation({
+                message: normalizedMessage,
+                onActivity: options.onActivity
+            })
+        );
     }
 
-    const deterministic =
-        await runDeterministicAction(
+    finishRouting();
+    const deterministic = await measureAsync(
+        performanceTrace,
+        "deterministic",
+        () => runDeterministicAction(
             normalizedMessage,
             projectRoot
-        );
+        )
+    );
 
     if (
         deterministic.handled
@@ -1090,9 +1139,12 @@ async function processMessageCore(
         return deterministic.response;
     }
 
+    routingSpan = startSpan(performanceTrace, "routing");
+
     console.log(
         "Orquestrador > usando LLM uma única vez"
     );
+    finishRouting();
 
     const contextSnapshot =
         options.contextSnapshot || {};
@@ -1126,6 +1178,7 @@ async function processMessageCore(
             budget: contextPolicy.budget
         }
     });
+    recordContext(performanceTrace, compiled.metadata);
 
     if (typeof options.onContextCompiled === "function") {
         options.onContextCompiled(compiled.metadata);
@@ -1153,21 +1206,33 @@ async function processMessageCore(
         agent: "GeneralAgent",
         messages: compiled.messages,
         estimatedInputTokens: compiled.metadata.estimatedTokens,
-        invoke: llmChat
+        invoke: llmChat,
+        performanceTrace
     });
 }
 
 async function processMessage(userMessage, history = [], options = {}) {
     const request = createLlmRequest("conversational");
+    const performanceTrace = startRequest({
+        profilingEnabled: options.profilingEnabled
+    });
 
     try {
         return await processMessageCore(
             userMessage,
             history,
-            { ...options, llmRequest: request }
+            {
+                ...options,
+                llmRequest: request,
+                performanceTrace
+            }
         );
     } finally {
         finishLlmRequest(request);
+        const performanceRecord = finishRequest(performanceTrace);
+        if (typeof options.onPerformance === "function") {
+            options.onPerformance(performanceRecord);
+        }
     }
 }
 

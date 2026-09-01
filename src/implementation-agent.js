@@ -15,6 +15,13 @@ const {
     getAgentContextPolicy
 } = require("./context/agent-context-policy");
 const {
+    addDuration,
+    endSpan,
+    measureAsync,
+    recordContext,
+    startSpan
+} = require("./performance/profiler");
+const {
     callLlm,
     createLlmRequest,
     finishLlmRequest,
@@ -999,7 +1006,8 @@ async function defaultGenerateImplementation({
     onContextCompiled = null,
     onActivity = null,
     stageContext = null,
-    llmRequest = null
+    llmRequest = null,
+    performanceTrace = null
 }) {
     let totalChars = 0;
 
@@ -1051,6 +1059,7 @@ async function defaultGenerateImplementation({
             budget: contextPolicy.budget
         }
     });
+    recordContext(performanceTrace, compiled.metadata);
 
     if (typeof onContextCompiled === "function") {
         onContextCompiled(compiled.metadata);
@@ -1078,7 +1087,8 @@ async function defaultGenerateImplementation({
             agent: "ImplementationAgent",
             messages: compiled.messages,
             estimatedInputTokens: compiled.metadata.estimatedTokens,
-            invoke: llmChat
+            invoke: llmChat,
+            performanceTrace
         });
     } finally {
         if (!llmRequest) {
@@ -1542,7 +1552,8 @@ async function executePlan({
     llmChat = chat,
     onContextCompiled = null,
     stageContext = null,
-    llmRequest = null
+    llmRequest = null,
+    performanceTrace = null
 }) {
     const projectRoot = getProjectRoot();
 
@@ -1672,7 +1683,8 @@ async function executePlan({
                 onContextCompiled,
                 onActivity,
                 stageContext,
-                llmRequest
+                llmRequest,
+                performanceTrace
             })
         );
     } catch (error) {
@@ -1751,6 +1763,10 @@ async function executePlan({
     }
 
     let writes = [];
+    const applySpan = startSpan(
+        performanceTrace,
+        "implementation_apply"
+    );
 
     try {
         const transaction = applyFileTransaction({
@@ -1761,7 +1777,19 @@ async function executePlan({
                 transactionFailureAfter
         });
         writes = transaction.applied;
+        endSpan(performanceTrace, applySpan);
     } catch (error) {
+        const applyDuration = endSpan(
+            performanceTrace,
+            applySpan
+        );
+        if (error.rollback) {
+            addDuration(
+                performanceTrace,
+                "rollback",
+                applyDuration
+            );
+        }
         const gitAfterFailure = await inspectGit(
             projectRoot,
             updatedPlan.files
@@ -1786,9 +1814,11 @@ async function executePlan({
     let tests;
 
     try {
-        tests = await runTestAgent({
-            changes: writes
-        });
+        tests = await measureAsync(
+            performanceTrace,
+            "tests",
+            () => runTestAgent({ changes: writes })
+        );
     } catch (error) {
         const gitAfterFailure = await inspectGit(
             projectRoot,
@@ -1818,11 +1848,15 @@ async function executePlan({
     let review;
 
     try {
-        review = await reviewImplementation({
-            plan: updatedPlan,
-            testReport: tests,
-            onActivity
-        });
+        review = await measureAsync(
+            performanceTrace,
+            "diff_review",
+            () => reviewImplementation({
+                plan: updatedPlan,
+                testReport: tests,
+                onActivity
+            })
+        );
     } catch (error) {
         review = {
             status: "error",
@@ -1888,7 +1922,8 @@ async function handleImplementationFollowUp({
     llmChat = chat,
     onContextCompiled = null,
     stageContext = null,
-    llmRequest = null
+    llmRequest = null,
+    performanceTrace = null
 } = {}) {
     const projectRoot = getProjectRoot();
     const plan = projectRoot
@@ -1944,7 +1979,8 @@ async function handleImplementationFollowUp({
                 llmChat,
                 onContextCompiled,
                 stageContext,
-                llmRequest
+                llmRequest,
+                performanceTrace
             })
         };
     }
