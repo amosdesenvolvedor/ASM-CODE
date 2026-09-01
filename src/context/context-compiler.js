@@ -112,7 +112,7 @@ function normalizeHistory(history) {
 }
 
 function normalizeFiles(files) {
-    return (Array.isArray(files) ? files : [])
+    const normalized = (Array.isArray(files) ? files : [])
         .filter((file) => file && (
             typeof file.relativePath === "string" ||
             typeof file.path === "string"
@@ -125,6 +125,16 @@ function normalizeFiles(files) {
                     ? file.summary
                     : ""
         }));
+    const seen = new Set();
+
+    return normalized.filter((file) => {
+        if (seen.has(file.path)) {
+            return false;
+        }
+
+        seen.add(file.path);
+        return true;
+    });
 }
 
 function normalizeToolResults(results) {
@@ -187,7 +197,12 @@ function rulesForAgent(agentName, fixedRules) {
     return [...new Set([...base, ...extra])].join("\n");
 }
 
-function minimalFallback(agentName, userMessage, error) {
+function minimalFallback(
+    agentName,
+    userMessage,
+    error,
+    { profile = "generic", hardLimit = DEFAULT_CONTEXT_BUDGET.hardLimit } = {}
+) {
     const systemPrompt = buildSystemPrompt({
         agentName: agentName || "GeneralAgent",
         fixedRules: GENERAL_RULES.join("\n")
@@ -202,7 +217,7 @@ function minimalFallback(agentName, userMessage, error) {
     });
     const availableTaskChars = Math.max(
         0,
-        DEFAULT_CONTEXT_BUDGET.hardLimit -
+        hardLimit -
             systemPrompt.length -
             emptyTaskPrompt.length - 40
     );
@@ -242,8 +257,13 @@ function minimalFallback(agentName, userMessage, error) {
             fallbackReason:
                 "CONTEXT_COMPILATION_FAILED",
             compileDurationMs: 0,
-            hardLimit:
-                DEFAULT_CONTEXT_BUDGET.hardLimit
+            hardLimit,
+            profile,
+            budgetChars: hardLimit,
+            includedCategories: ["fixedRules", "currentRequest"],
+            truncatedCategories: fittedTask.truncated
+                ? ["currentRequest"]
+                : []
         }
     };
 }
@@ -252,6 +272,8 @@ function compileContextUncached(input = {}) {
     const startedAt = Date.now();
     let agentName = "GeneralAgent";
     let userMessage = "";
+    let profile = "generic";
+    let budget = resolveContextBudget();
 
     try {
         agentName = typeof input.agentName === "string" &&
@@ -261,12 +283,16 @@ function compileContextUncached(input = {}) {
         userMessage = typeof input.userMessage === "string"
             ? input.userMessage.trim()
             : "";
+        profile = typeof input.contextProfile === "string" &&
+            input.contextProfile.trim()
+            ? input.contextProfile.trim()
+            : profile;
 
         if (!userMessage) {
             throw new Error("Tarefa atual ausente.");
         }
 
-        const budget = resolveContextBudget(
+        budget = resolveContextBudget(
             input.options && input.options.budget
         );
         const rules = truncateText(
@@ -446,6 +472,27 @@ function compileContextUncached(input = {}) {
             includedTools.length < tools.length ||
             includedHistory.length < history.length ||
             hardTruncated;
+        const includedCategories = [
+            rules.text && "fixedRules",
+            userMessage && "currentRequest",
+            includedFiles.length > 0 && "files",
+            projectFit.text && "projectContext",
+            stageFit.text && "stageContext",
+            includedTools.length > 0 && "toolResults",
+            includedHistory.length > 0 && "history"
+        ].filter(Boolean);
+        const truncatedCategories = [
+            rules.truncated && "fixedRules",
+            (fileFit.truncated || includedFiles.length < files.length) &&
+                "files",
+            (project.truncated || projectFit.truncated || hardTruncated) &&
+                "projectContext",
+            (stage.truncated || stageFit.truncated) && "stageContext",
+            (toolFit.truncated || includedTools.length < tools.length) &&
+                "toolResults",
+            (historyFit.truncated ||
+                includedHistory.length < history.length) && "history"
+        ].filter(Boolean);
 
         return {
             systemPrompt,
@@ -470,14 +517,19 @@ function compileContextUncached(input = {}) {
                 truncated,
                 fallbackUsed: false,
                 compileDurationMs: Date.now() - startedAt,
-                hardLimit: budget.hardLimit
+                hardLimit: budget.hardLimit,
+                profile,
+                budgetChars: budget.hardLimit,
+                includedCategories,
+                truncatedCategories
             }
         };
     } catch (error) {
         const fallback = minimalFallback(
             agentName,
             userMessage,
-            error
+            error,
+            { profile, hardLimit: budget.hardLimit }
         );
         fallback.metadata.compileDurationMs =
             Date.now() - startedAt;

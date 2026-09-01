@@ -12,6 +12,9 @@ const {
         defaultCompileContext
 } = require("./context/context-compiler");
 const {
+    getAgentContextPolicy
+} = require("./context/agent-context-policy");
+const {
     callLlm,
     createLlmRequest,
     finishLlmRequest,
@@ -1013,13 +1016,22 @@ async function defaultGenerateImplementation({
         totalChars += file.content.length;
     }
 
+    const contextPolicy = getAgentContextPolicy(
+        "implementation_generation"
+    );
     const compiled = compileContext({
         agentName: "ImplementationAgent",
+        contextProfile: contextPolicy.profile,
         projectRoot: plan.projectRoot,
         userMessage: plan.objective,
         projectContext: {
             projectRoot: plan.projectRoot,
-            projectName: plan.projectName
+            projectName: plan.projectName,
+            approvedPlan: {
+                objective: plan.objective,
+                fileOperations: getFileOperations(plan),
+                steps: plan.steps || []
+            }
         },
         stageContext,
         relevantFiles: files.map((file) => ({
@@ -1036,10 +1048,7 @@ async function defaultGenerateImplementation({
             "Use somente caminhos fornecidos e preserve o restante integralmente."
         ],
         options: {
-            budget: {
-                files: 17000,
-                maxFiles: 5
-            }
+            budget: contextPolicy.budget
         }
     });
 

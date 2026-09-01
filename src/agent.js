@@ -8,6 +8,9 @@ const {
         defaultCompileContext
 } = require("./context/context-compiler");
 const {
+    getAgentContextPolicy
+} = require("./context/agent-context-policy");
+const {
     callLlm,
     createLlmRequest,
     finishLlmRequest
@@ -1096,8 +1099,12 @@ async function processMessageCore(
     const compileContext =
         options.compileContext ||
         defaultCompileContext;
+    const contextPolicy = getAgentContextPolicy(
+        "conversation_fallback"
+    );
     const compiled = compileContext({
         agentName: "GeneralAgent",
+        contextProfile: contextPolicy.profile,
         projectRoot,
         userMessage: normalizedMessage,
         history,
@@ -1114,7 +1121,10 @@ async function processMessageCore(
             "Se precisar de arquivo não fornecido, informe qual precisa ser analisado.",
             "Não afirme que executou comandos ou leu conteúdo ausente.",
             "Você não possui ferramentas nesta chamada."
-        ]
+        ],
+        options: {
+            budget: contextPolicy.budget
+        }
     });
 
     if (typeof options.onContextCompiled === "function") {

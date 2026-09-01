@@ -29,6 +29,11 @@ function resolveContextBudget(overrides = {}) {
         );
     }
 
+    resolved.hardLimit = Math.min(
+        resolved.hardLimit,
+        DEFAULT_CONTEXT_BUDGET.hardLimit
+    );
+
     resolved.fixedRules = Math.min(
         resolved.fixedRules,
         resolved.hardLimit
