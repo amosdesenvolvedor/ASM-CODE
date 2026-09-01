@@ -221,13 +221,14 @@ function requestedOperation(
 
 async function findExistingRequestedPath(requested) {
     try {
-        const read = await readProjectFileRange(
-            requested,
-            1,
-            1
+        const evidence = await readPlanningEvidence(
+            requested
         );
 
-        return read.relativePath;
+        return {
+            relativePath: evidence.relativePath,
+            evidence
+        };
     } catch {
         if (
             requested.includes("/") ||
@@ -249,7 +250,10 @@ async function findExistingRequestedPath(requested) {
         );
 
         return exact.length === 1
-            ? exact[0].relativePath
+            ? {
+                relativePath: exact[0].relativePath,
+                evidence: null
+            }
             : null;
     } catch {
         return null;
@@ -263,10 +267,13 @@ async function resolveRequestedOperations(message) {
     const rejections = [];
 
     for (const requested of requestedFiles) {
-        const existingPath =
+        const existing =
             await findExistingRequestedPath(
                 requested
             );
+        const existingPath = existing
+            ? existing.relativePath
+            : null;
         const operation = requestedOperation(
             message,
             requested,
@@ -301,7 +308,8 @@ async function resolveRequestedOperations(message) {
                 operations.push({
                     path: existingPath,
                     operation: "modify",
-                    existsAtPlan: true
+                    existsAtPlan: true,
+                    planningEvidence: existing.evidence
                 });
             }
         } catch (error) {
@@ -573,22 +581,32 @@ async function inspectGit(projectRoot, files) {
 
 
 async function readPlanningEvidence(relativePath) {
-    const excerpt = await readProjectFileRange(
-        relativePath,
-        1,
-        MAX_READ_LINES
-    );
     const editable = readProjectTextFileForEditing(
         relativePath
+    );
+    const lines = editable.content
+        ? editable.content.split(/\r?\n/)
+        : [];
+
+    if (
+        lines.length > 0 &&
+        lines[lines.length - 1] === "" &&
+        /\r?\n$/.test(editable.content)
+    ) {
+        lines.pop();
+    }
+    const excerptLineCount = Math.min(
+        lines.length,
+        MAX_READ_LINES
     );
 
     return {
         relativePath: editable.relativePath,
         size: editable.size,
         hash: hashContent(editable.content),
-        excerptStartLine: excerpt.startLine,
-        excerptEndLine: excerpt.endLine,
-        excerptHasMore: excerpt.hasMore
+        excerptStartLine: 1,
+        excerptEndLine: excerptLineCount || null,
+        excerptHasMore: lines.length > MAX_READ_LINES
     };
 }
 
@@ -699,8 +717,11 @@ async function planImplementation({
         } else {
             try {
                 snapshots.push({
-                    ...await readPlanningEvidence(
-                        fileOperation.path
+                    ...(
+                        fileOperation.planningEvidence ||
+                        await readPlanningEvidence(
+                            fileOperation.path
+                        )
                     ),
                     operation: "modify",
                     exists: true

@@ -118,7 +118,28 @@ function discoverValidations(changes = []) {
 
     validations.push(...discoverPackageScripts());
 
-    return validations;
+    const commandKeys = new Set();
+
+    return validations.filter((validation) => {
+        if (
+            typeof validation.executable !== "string" ||
+            !Array.isArray(validation.args)
+        ) {
+            return true;
+        }
+
+        const key = JSON.stringify([
+            validation.executable,
+            validation.args
+        ]);
+
+        if (commandKeys.has(key)) {
+            return false;
+        }
+
+        commandKeys.add(key);
+        return true;
+    });
 }
 
 module.exports = {
